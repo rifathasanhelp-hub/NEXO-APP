@@ -2,6 +2,6 @@
 # Format: DEVICE-ID|YYYY-MM-DD # Note  (date না দিলে Lifetime)
 
 DEV-480A-A9FB|2027-12-23 # Rakibul/vai
-DEV-A20E-EF3B|2026-12-30 # Rahyan
+DEV-A20E-EF3B|2027-01-06 # Rahyan
 DEV-BC7B-0928|2027-01-22 # MEHEDI/OWNER
 DEV-0000-0000|2027-12-31 # Owner Test
