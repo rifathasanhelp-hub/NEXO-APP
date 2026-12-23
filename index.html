@@ -1,0 +1,1849 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#05060B" />
+  <title>Nexo Key Admin Panel</title>
+  <style>
+    :root {
+      --bg: #05060B;
+      --bg-panel: #0A0814;
+      --card: #0E0B1D;
+      --card-alt: #141229;
+      --input: #111022;
+      --border: #251F52;
+      --border-hi: #4338CA;
+      --cyan: #00E5FF;
+      --violet: #7C3AED;
+      --violet-lt: #A78BFA;
+      --green: #10B981;
+      --green-lt: #6EE7B7;
+      --amber: #FBBF24;
+      --red: #F87171;
+      --red-dk: #991B1B;
+      --text: #F8FAFC;
+      --text-sub: #CBD5E1;
+      --muted: #94A3B8;
+      --radius: 16px;
+      --radius-sm: 10px;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Bengali", "Hind Siliguri", Arial, sans-serif;
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+
+    #nexo-app {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 0 12px 96px;
+      background:
+        radial-gradient(circle at 10% -5%, rgba(124, 58, 237, 0.22), transparent 45%),
+        radial-gradient(circle at 95% 0%, rgba(0, 229, 255, 0.14), transparent 40%),
+        var(--bg);
+      min-height: 100vh;
+    }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      margin: 0 -12px 14px;
+      padding: 12px 14px;
+      background: rgba(10, 8, 20, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, var(--violet), var(--cyan));
+      color: #05060B;
+      display: grid;
+      place-items: center;
+      font-weight: 900;
+      font-size: 18px;
+      flex-shrink: 0;
+      box-shadow: 0 0 18px rgba(0, 229, 255, 0.25);
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .brand-title h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.2px;
+    }
+
+    .badge-pro {
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(0, 229, 255, 0.14);
+      color: var(--cyan);
+      border: 1px solid rgba(0, 229, 255, 0.4);
+      letter-spacing: 0.5px;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 210px;
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--card-alt);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      font-size: 15px;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+
+    .icon-btn:active {
+      transform: scale(0.95);
+    }
+
+    .icon-btn:hover {
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+
+    .icon-btn.spinning {
+      animation: spin 0.9s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Banner / Alerts */
+    .banner {
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+      font-size: 12.5px;
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .banner.warn {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(251, 191, 36, 0.08);
+      color: #FDE68A;
+    }
+
+    .banner.err {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.08);
+      color: #FECACA;
+    }
+
+    .banner.ok {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.08);
+      color: #A7F3D0;
+    }
+
+    /* Cards */
+    .card {
+      background: linear-gradient(180deg, var(--card-alt), var(--card));
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      margin-bottom: 14px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--text);
+    }
+
+    .dhaka-clock {
+      font-size: 11px;
+      color: var(--violet-lt);
+      background: rgba(124, 58, 237, 0.14);
+      border: 1px solid rgba(167, 139, 250, 0.3);
+      border-radius: 999px;
+      padding: 3px 9px;
+    }
+
+    /* Stats */
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    @media (min-width: 520px) {
+      .stats {
+        grid-template-columns: repeat(6, 1fr);
+      }
+    }
+
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 10px 8px;
+      text-align: center;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+
+    .stat.active {
+      border-color: var(--cyan);
+      background: rgba(0, 229, 255, 0.08);
+    }
+
+    .stat-num {
+      font-size: 19px;
+      font-weight: 800;
+      line-height: 1.1;
+    }
+
+    .stat-label {
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .c-cyan { color: var(--cyan); }
+    .c-green { color: var(--green-lt); }
+    .c-amber { color: var(--amber); }
+    .c-red { color: var(--red); }
+    .c-violet { color: var(--violet-lt); }
+
+    /* Form Controls */
+    .field {
+      margin-bottom: 11px;
+    }
+
+    .label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-sub);
+      margin-bottom: 5px;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    input[type="text"],
+    input[type="password"],
+    input[type="date"],
+    textarea,
+    select {
+      width: 100%;
+      min-height: 44px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--input);
+      color: var(--text);
+      padding: 9px 12px;
+      font-size: 14px;
+      outline: none;
+      transition: 0.15s ease;
+      font-family: inherit;
+    }
+
+    textarea {
+      min-height: 220px;
+      resize: vertical;
+      line-height: 1.5;
+      font-size: 12px;
+    }
+
+    input:focus, textarea:focus, select:focus {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 3px rgba(0, 229, 255, 0.12);
+    }
+
+    .hint {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .hint.warn-text { color: var(--amber); }
+
+    /* Buttons */
+    .btn {
+      min-height: 44px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      padding: 0 14px;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: 0.15s ease;
+      font-family: inherit;
+      white-space: nowrap;
+    }
+
+    .btn:active { transform: scale(0.97); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--violet), #06B6D4);
+      color: #FFFFFF;
+      border-color: rgba(0, 229, 255, 0.35);
+      box-shadow: 0 6px 18px rgba(124, 58, 237, 0.28);
+    }
+
+    .btn-secondary {
+      background: #1C1838;
+      color: var(--text);
+      border-color: var(--border-hi);
+    }
+
+    .btn-ghost {
+      background: var(--input);
+      color: var(--text-sub);
+      border-color: var(--border);
+    }
+
+    .btn-success {
+      background: rgba(16, 185, 129, 0.16);
+      color: var(--green-lt);
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+
+    .btn-amber {
+      background: rgba(251, 191, 36, 0.14);
+      color: var(--amber);
+      border-color: rgba(251, 191, 36, 0.4);
+    }
+
+    .btn-danger {
+      background: rgba(248, 113, 113, 0.12);
+      color: var(--red);
+      border-color: rgba(248, 113, 113, 0.4);
+    }
+
+    .btn-sm {
+      min-height: 36px;
+      padding: 0 10px;
+      font-size: 12px;
+      border-radius: 9px;
+    }
+
+    .btn-block { width: 100%; }
+
+    /* Chips */
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .chip {
+      min-height: 34px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--input);
+      color: var(--text-sub);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      transition: 0.15s ease;
+    }
+
+    .chip.active {
+      border-color: var(--cyan);
+      background: rgba(0, 229, 255, 0.14);
+      color: var(--cyan);
+    }
+
+    /* Raw URL bar */
+    .raw-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #071A17;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      margin-bottom: 14px;
+    }
+
+    .raw-url {
+      flex: 1;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--green-lt);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Filter Bar */
+    .filter-scroll {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      margin-bottom: 10px;
+      scrollbar-width: none;
+    }
+
+    .filter-scroll::-webkit-scrollbar { display: none; }
+
+    /* Device Cards */
+    .device-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .device-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      transition: border-color 0.15s ease;
+    }
+
+    .device-card.status-expired { border-color: rgba(251, 191, 36, 0.45); }
+    .device-card.status-disabled {
+      border-color: rgba(248, 113, 113, 0.35);
+      opacity: 0.78;
+    }
+    .device-card.status-warning { border-color: rgba(248, 113, 113, 0.7); }
+
+    .dev-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .dev-id {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--cyan);
+      letter-spacing: 0.4px;
+      word-break: break-all;
+    }
+
+    .status-pill {
+      font-size: 10.5px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .pill-active { background: rgba(16, 185, 129, 0.14); color: var(--green-lt); border-color: rgba(16, 185, 129, 0.4); }
+    .pill-expiring { background: rgba(251, 191, 36, 0.14); color: var(--amber); border-color: rgba(251, 191, 36, 0.45); }
+    .pill-expired { background: rgba(248, 113, 113, 0.14); color: var(--red); border-color: rgba(248, 113, 113, 0.4); }
+    .pill-lifetime { background: rgba(124, 58, 237, 0.2); color: var(--violet-lt); border-color: rgba(167, 139, 250, 0.5); }
+    .pill-disabled { background: rgba(148, 163, 184, 0.12); color: var(--muted); border-color: rgba(148, 163, 184, 0.35); }
+    .pill-warning { background: rgba(220, 38, 38, 0.2); color: #FCA5A5; border-color: rgba(248, 113, 113, 0.7); }
+
+    .dev-meta {
+      margin-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      font-size: 12px;
+      color: var(--text-sub);
+    }
+
+    .dev-note {
+      margin-top: 5px;
+      font-size: 12.5px;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .dev-actions {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 28px 14px;
+      color: var(--muted);
+      font-size: 13px;
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(5, 6, 11, 0.82);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0;
+    }
+
+    @media (min-width: 560px) {
+      .modal-backdrop {
+        align-items: center;
+        padding: 16px;
+      }
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .modal {
+      width: 100%;
+      max-width: 540px;
+      max-height: 92vh;
+      overflow-y: auto;
+      background: var(--card-alt);
+      border: 1px solid var(--border-hi);
+      border-radius: 20px 20px 0 0;
+      padding: 16px 16px 24px;
+      box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.6);
+    }
+
+    @media (min-width: 560px) {
+      .modal { border-radius: 20px; }
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .modal-head h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 800;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    /* Toast */
+    .toast-wrap {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 120;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: min(92vw, 420px);
+      pointer-events: none;
+    }
+
+    .toast {
+      background: #141229;
+      color: var(--text);
+      border: 1px solid var(--cyan);
+      border-radius: 12px;
+      padding: 11px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+      text-align: center;
+    }
+
+    .toast.err { border-color: var(--red); color: #FECACA; }
+    .toast.ok { border-color: var(--green); color: #A7F3D0; }
+
+    .hidden { display: none !important; }
+    .footer-note {
+      text-align: center;
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 18px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div id="nexo-app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">N</div>
+        <div style="min-width:0">
+          <div class="brand-title">
+            <h1>Nexo Key Admin</h1>
+            <span class="badge-pro">PRO</span>
+          </div>
+          <div class="brand-sub mono" id="repoLabel">GitHub সংযুক্ত নয়</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button type="button" class="icon-btn" id="btnRefresh" title="Refresh">↻</button>
+        <button type="button" class="icon-btn" id="btnRaw" title="Raw users.txt">{}</button>
+        <button type="button" class="icon-btn" id="btnSettings" title="GitHub Settings">⚙</button>
+      </div>
+    </header>
+
+    <div id="statusBanner" class="banner warn hidden"></div>
+    <div id="dupBanner" class="banner err hidden"></div>
+
+    <!-- Raw URL quick copy -->
+    <div class="raw-box hidden" id="rawBox">
+      <span style="font-size:11px;color:#10B981;font-weight:700;flex-shrink:0">RAW URL</span>
+      <span class="raw-url mono" id="rawUrlText"></span>
+      <button type="button" class="btn btn-success btn-sm" id="btnCopyRaw">কপি</button>
+    </div>
+
+    <!-- Stats -->
+    <section class="stats" id="statsGrid">
+      <div class="stat active" data-filter="all">
+        <div class="stat-num c-cyan" id="stTotal">0</div>
+        <div class="stat-label">মোট</div>
+      </div>
+      <div class="stat" data-filter="active">
+        <div class="stat-num c-green" id="stActive">0</div>
+        <div class="stat-label">অ্যাক্টিভ</div>
+      </div>
+      <div class="stat" data-filter="expiring">
+        <div class="stat-num c-amber" id="stExpiring">0</div>
+        <div class="stat-label">শেষ হচ্ছে</div>
+      </div>
+      <div class="stat" data-filter="expired">
+        <div class="stat-num c-red" id="stExpired">0</div>
+        <div class="stat-label">মেয়াদ শেষ</div>
+      </div>
+      <div class="stat" data-filter="lifetime">
+        <div class="stat-num c-violet" id="stLifetime">0</div>
+        <div class="stat-label">Lifetime</div>
+      </div>
+      <div class="stat" data-filter="disabled">
+        <div class="stat-num" id="stDisabled" style="color:var(--muted)">0</div>
+        <div class="stat-label">বন্ধ</div>
+      </div>
+    </section>
+
+    <!-- Quick Approve Card -->
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">⚡ দ্রুত কী অ্যাপ্রুভ / রিনিউ</h2>
+        <span class="dhaka-clock mono" id="dhakaClock">BDT --</span>
+      </div>
+
+      <form id="addForm">
+        <div class="field">
+          <label class="label" for="devIdInput">Device ID (DEV- / NEXO- / NXO-)</label>
+          <div class="input-row">
+            <input type="text" id="devIdInput" class="mono" placeholder="DEV-A1B2-C3D4" autocomplete="off" required />
+            <button type="button" class="btn btn-secondary" id="btnPasteId">পেস্ট</button>
+          </div>
+          <div class="hint" id="idHint">ক্লিপবোর্ড থেকে পেস্ট করলে অটো বড় হাতের হবে। আগে থেকে থাকলে আপডেট হবে (ডুপ্লিকেট হবে না)।</div>
+        </div>
+
+        <div class="field">
+          <label class="label" for="devNoteInput">নাম / নোট (বাংলায় লিখতে পারবেন — পাসওয়ার্ড বা API key লিখবেন না)</label>
+          <input type="text" id="devNoteInput" placeholder="যেমন: Rahim / VIP User" autocomplete="off" />
+        </div>
+
+        <div class="field">
+          <label class="label">মেয়াদ নির্বাচন করুন (Asia/Dhaka সময়)</label>
+          <div class="chips" id="presetChips">
+            <button type="button" class="chip" data-days="1">১ দিন</button>
+            <button type="button" class="chip" data-days="7">৭ দিন</button>
+            <button type="button" class="chip" data-days="15">১৫ দিন</button>
+            <button type="button" class="chip active" data-days="30">৩০ দিন</button>
+            <button type="button" class="chip" data-days="90">৯০ দিন</button>
+            <button type="button" class="chip" data-days="365">১ বছর</button>
+            <button type="button" class="chip" data-days="lifetime">Lifetime</button>
+          </div>
+          <input type="date" id="devDateInput" class="mono" />
+          <div class="hint" id="datePreview"></div>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block" id="btnApprove">
+          ✓ GitHub-এ অ্যাপ্রুভ / সেভ করুন
+        </button>
+      </form>
+    </section>
+
+    <!-- Search & Filter -->
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">📋 ডিভাইস লিস্ট (<span id="listCount">0</span>)</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnExport">↓ ব্যাকআপ</button>
+      </div>
+
+      <div class="field">
+        <input type="text" id="searchInput" placeholder="Device ID, নাম বা তারিখ দিয়ে খুঁজুন..." autocomplete="off" />
+      </div>
+
+      <div class="filter-scroll" id="filterPills">
+        <button type="button" class="chip active" data-filter="all">সব</button>
+        <button type="button" class="chip" data-filter="active">অ্যাক্টিভ</button>
+        <button type="button" class="chip" data-filter="expiring">≤৭ দিন</button>
+        <button type="button" class="chip" data-filter="expired">মেয়াদ শেষ</button>
+        <button type="button" class="chip" data-filter="lifetime">Lifetime</button>
+        <button type="button" class="chip" data-filter="disabled">বন্ধ/ব্লক</button>
+      </div>
+
+      <div class="device-list" id="deviceList">
+        <div class="empty-state">উপরে ⚙ সেটিংস থেকে GitHub রিপো ও Token সেট করুন।</div>
+      </div>
+    </section>
+
+    <div class="footer-note">
+      সতর্কতা: আপনার GitHub Token শুধুমাত্র এই ব্রাউজারের <span class="mono">localStorage</span>-এ সেভ থাকে, কখনো GitHub-এ আপলোড হয় না।<br />
+      Raw URL আপডেট হতে অ্যাপে ১–৫ মিনিট ক্যাশ সময় লাগতে পারে। ব্লক করতে কখনই <span class="mono">|BANNED</span> লেখা হয় না—লাইন <span class="mono"># DISABLED</span> বা ডিলিট করা হয়।
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>⚙ GitHub সেটিংস</h2>
+        <button type="button" class="icon-btn" data-close="settingsModal">✕</button>
+      </div>
+
+      <div class="banner warn" style="font-size:11.5px">
+        <div>Public রিপোর <span class="mono">users.txt</span> সবাই দেখতে পারে। তাই নোটে কখনো পাসওয়ার্ড, ফোন নম্বর বা API key দেবেন না।</div>
+      </div>
+
+      <form id="settingsForm">
+        <div class="grid-2">
+          <div class="field">
+            <label class="label" for="cfgOwner">GitHub Username</label>
+            <input type="text" id="cfgOwner" class="mono" placeholder="username" required />
+          </div>
+          <div class="field">
+            <label class="label" for="cfgRepo">Repository Name</label>
+            <input type="text" id="cfgRepo" class="mono" placeholder="nexo-panel" required />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label class="label" for="cfgBranch">Branch</label>
+            <input type="text" id="cfgBranch" class="mono" value="main" required />
+          </div>
+          <div class="field">
+            <label class="label" for="cfgPath">File Path</label>
+            <input type="text" id="cfgPath" class="mono" value="users.txt" required />
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="label" for="cfgToken">Fine-grained GitHub Token (Contents: Read & Write)</label>
+          <div class="input-row">
+            <input type="password" id="cfgToken" class="mono" placeholder="github_pat_..." autocomplete="off" required />
+            <button type="button" class="btn btn-secondary" id="btnToggleToken">দেখুন</button>
+          </div>
+          <div class="hint">Token শুধু আপনার ফোনের ব্রাউজারে সেভ থাকবে।</div>
+        </div>
+
+        <div class="grid-2" style="margin-top:14px">
+          <button type="submit" class="btn btn-primary">সেভ ও কানেক্ট</button>
+          <button type="button" class="btn btn-danger" id="btnClearToken">টোকেন মুছুন</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edit Modal -->
+  <div class="modal-backdrop" id="editModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>✎ ডিভাইস এডিট</h2>
+        <button type="button" class="icon-btn" data-close="editModal">✕</button>
+      </div>
+      <form id="editForm">
+        <div class="field">
+          <label class="label">Device ID</label>
+          <input type="text" id="editId" class="mono" readonly style="opacity:0.75" />
+        </div>
+        <div class="field">
+          <label class="label" for="editNote">নোট / ইউজার নাম</label>
+          <input type="text" id="editNote" />
+        </div>
+        <div class="field">
+          <label class="label">মেয়াদ</label>
+          <div class="chips" id="editPresetChips">
+            <button type="button" class="chip" data-edays="7">+৭ দিন</button>
+            <button type="button" class="chip" data-edays="30">+৩০ দিন</button>
+            <button type="button" class="chip" data-edays="90">+৯০ দিন</button>
+            <button type="button" class="chip" data-edays="lifetime">Lifetime</button>
+          </div>
+          <input type="date" id="editDate" class="mono" />
+          <div class="hint">Lifetime রাখতে চাইলে তারিখ বক্স ফাঁকা রাখুন বা Lifetime চাপুন।</div>
+        </div>
+        <div class="grid-2" style="margin-top:14px">
+          <button type="submit" class="btn btn-primary" id="btnSaveEdit">আপডেট করুন</button>
+          <button type="button" class="btn btn-ghost" data-close="editModal">বাতিল</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Raw Editor Modal -->
+  <div class="modal-backdrop" id="rawModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>{} Raw users.txt এডিটর</h2>
+        <button type="button" class="icon-btn" data-close="rawModal">✕</button>
+      </div>
+      <div class="hint" style="margin-bottom:8px">
+        সঠিক ফরম্যাট: <span class="mono">DEV-A1B2-C3D4|YYYY-MM-DD # Note</span> অথবা লাইফটাইম <span class="mono">DEV-A1B2-C3D4 # Note</span>।<br />
+        ব্লক করতে লাইনের শুরুতে <span class="mono"># DISABLED </span> দিন।
+      </div>
+      <textarea id="rawTextarea" class="mono" spellcheck="false"></textarea>
+      <div class="grid-2" style="margin-top:12px">
+        <button type="button" class="btn btn-primary" id="btnSaveRaw">Raw সেভ করুন</button>
+        <button type="button" class="btn btn-ghost" id="btnCopyRawContent">সব কপি</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const STORAGE_KEY = "nexo_key_admin_cfg_v1";
+      const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+      const KNOWN_ID_RE = /^(DEV|NEXO|NXO)-[A-F0-9]{4}-[A-F0-9]{4}$/;
+      const DISABLED_LINE_RE = /^#\s*DISABLED\s+([A-Za-z0-9_-]{4,40})(?:\|([^\s#]+))?(?:\s*#\s*(.*))?$/i;
+
+      const state = {
+        cfg: null,
+        sha: null,
+        rawText: "",
+        headerLines: [],
+        entries: [],
+        duplicates: [],
+        filter: "all",
+        search: "",
+        busy: false,
+        fileMissing: false,
+        editIndex: -1,
+        addLifetime: false,
+        editLifetime: false
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      // UTF-8 safe Base64 helpers (supports Bangla & Emoji)
+      function utf8ToBase64(str) {
+        const bytes = new TextEncoder().encode(str);
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        return btoa(bin);
+      }
+
+      function base64ToUtf8(b64) {
+        const clean = (b64 || "").replace(/\s+/g, "");
+        const bin = atob(clean);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder("utf-8").decode(bytes);
+      }
+
+      // Asia/Dhaka date helpers (strict YYYY-MM-DD)
+      function getDhakaToday() {
+        try {
+          const parts = new Intl.DateTimeFormat("en-US", {
+            timeZone: "Asia/Dhaka",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit"
+          }).formatToParts(new Date());
+          const map = {};
+          parts.forEach((p) => { map[p.type] = p.value; });
+          if (map.year && map.month && map.day) {
+            return map.year + "-" + map.month + "-" + map.day;
+          }
+        } catch (e) {}
+        return new Date(Date.now() + 6 * 3600 * 1000).toISOString().slice(0, 10);
+      }
+
+      function addDays(dateStr, days) {
+        const parts = dateStr.split("-").map(Number);
+        const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+        dt.setUTCDate(dt.getUTCDate() + days);
+        return dt.toISOString().slice(0, 10);
+      }
+
+      function diffDays(fromStr, toStr) {
+        const a = fromStr.split("-").map(Number);
+        const b = toStr.split("-").map(Number);
+        const ms = Date.UTC(b[0], b[1] - 1, b[2]) - Date.UTC(a[0], a[1] - 1, a[2]);
+        return Math.round(ms / 86400000);
+      }
+
+      function isValidCalendarDate(s) {
+        if (!DATE_RE.test(s)) return false;
+        const p = s.split("-").map(Number);
+        const dt = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+        return dt.getUTCFullYear() === p[0] && (dt.getUTCMonth() + 1) === p[1] && dt.getUTCDate() === p[2];
+      }
+
+      function escapeHtml(str) {
+        return String(str == null ? "" : str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function toast(msg, type) {
+        const el = document.createElement("div");
+        el.className = "toast " + (type || "");
+        el.textContent = msg;
+        $("toastWrap").appendChild(el);
+        setTimeout(() => { el.remove(); }, 3400);
+      }
+
+      function setBanner(msg, type) {
+        const b = $("statusBanner");
+        if (!msg) {
+          b.className = "banner hidden";
+          b.innerHTML = "";
+          return;
+        }
+        b.className = "banner " + (type || "warn");
+        b.innerHTML = "<span>" + escapeHtml(msg) + "</span>";
+      }
+
+      function openModal(id) { $(id).classList.add("open"); }
+      function closeModal(id) { $(id).classList.remove("open"); }
+
+      // Config storage
+      function loadConfig() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.owner && parsed.repo && parsed.token) {
+            return {
+              owner: String(parsed.owner).trim(),
+              repo: String(parsed.repo).trim(),
+              branch: String(parsed.branch || "main").trim(),
+              path: String(parsed.path || "users.txt").trim().replace(/^\/+/, ""),
+              token: String(parsed.token).trim()
+            };
+          }
+        } catch (e) {}
+        return null;
+      }
+
+      function saveConfig(cfg) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+        } catch (e) {
+          toast("ব্রাউজারে localStorage বন্ধ আছে—এই সেশনে চলবে।", "err");
+        }
+      }
+
+      function clearConfig() {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+        state.cfg = null;
+        state.sha = null;
+        state.entries = [];
+        state.headerLines = [];
+        state.rawText = "";
+        updateHeaderMeta();
+        renderAll();
+      }
+
+      function encodeRepoPath(p) {
+        return p.split("/").map(encodeURIComponent).join("/");
+      }
+
+      function getRawUrl() {
+        if (!state.cfg) return "";
+        return "https://raw.githubusercontent.com/" +
+          encodeURIComponent(state.cfg.owner) + "/" +
+          encodeURIComponent(state.cfg.repo) + "/" +
+          encodeURIComponent(state.cfg.branch) + "/" +
+          encodeRepoPath(state.cfg.path);
+      }
+
+      function getApiUrl() {
+        return "https://api.github.com/repos/" +
+          encodeURIComponent(state.cfg.owner) + "/" +
+          encodeURIComponent(state.cfg.repo) + "/contents/" +
+          encodeRepoPath(state.cfg.path);
+      }
+
+      function updateHeaderMeta() {
+        if (!state.cfg) {
+          $("repoLabel").textContent = "GitHub সংযুক্ত নয়";
+          $("rawBox").classList.add("hidden");
+          return;
+        }
+        $("repoLabel").textContent = state.cfg.owner + "/" + state.cfg.repo + " · " + state.cfg.path;
+        $("rawUrlText").textContent = getRawUrl();
+        $("rawBox").classList.remove("hidden");
+      }
+
+      // Parser strictly aligned with MainActivity.smali evaluateGistAuthorization
+      function parseUsersTxt(text) {
+        const lines = (text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+        const headerLines = [];
+        const entries = [];
+        let seenEntry = false;
+
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line) continue;
+
+          // Disabled line written by this panel
+          const dm = line.match(DISABLED_LINE_RE);
+          if (dm) {
+            seenEntry = true;
+            const dId = dm[1].trim().toUpperCase();
+            const dExp = dm[2] ? dm[2].trim() : "";
+            const dNote = dm[3] ? dm[3].trim() : "";
+            entries.push({
+              id: dId,
+              expiry: isValidCalendarDate(dExp) ? dExp : "",
+              rawExpiry: dExp,
+              note: dNote,
+              disabled: true,
+              malformed: Boolean(dExp && !isValidCalendarDate(dExp))
+            });
+            continue;
+          }
+
+          // Pure comment header / note
+          if (line.startsWith("#")) {
+            if (!seenEntry) {
+              headerLines.push(lines[i].replace(/\s+$/, ""));
+            } else {
+              // preserve trailing/mid comments cleanly inside headers only if not duplicating
+              headerLines.push(lines[i].replace(/\s+$/, ""));
+            }
+            continue;
+          }
+
+          seenEntry = true;
+          const hashIdx = line.indexOf("#");
+          const body = (hashIdx >= 0 ? line.slice(0, hashIdx) : line).trim();
+          const note = hashIdx >= 0 ? line.slice(hashIdx + 1).trim() : "";
+          if (!body) continue;
+
+          const pipeParts = body.split("|");
+          const id = pipeParts[0].trim().toUpperCase();
+          if (!id) continue;
+
+          const rawExp = pipeParts.length > 1 ? pipeParts[1].trim() : "";
+          const validDate = rawExp ? isValidCalendarDate(rawExp) : false;
+
+          entries.push({
+            id: id,
+            expiry: validDate ? rawExp : "",
+            rawExpiry: rawExp,
+            note: note,
+            disabled: false,
+            malformed: Boolean(rawExp && !validDate)
+          });
+        }
+
+        if (headerLines.length === 0) {
+          headerLines.push("# Nexo Approved Devices");
+          headerLines.push("# Format: DEVICE-ID|YYYY-MM-DD # Note  (no date = Lifetime)");
+        }
+
+        // Detect duplicates (critical because MainActivity unlocks if ANY duplicate line is valid)
+        const counts = {};
+        entries.forEach((e) => {
+          counts[e.id] = (counts[e.id] || 0) + 1;
+        });
+        const duplicates = Object.keys(counts).filter((k) => counts[k] > 1);
+
+        return { headerLines, entries, duplicates };
+      }
+
+      function serializeUsersTxt(headerLines, entries) {
+        const cleanHeaders = headerLines.filter((l) => l.trim().startsWith("#"));
+        const out = cleanHeaders.slice();
+        if (out.length > 0 && entries.length > 0) out.push("");
+
+        entries.forEach((e) => {
+          const id = String(e.id || "").trim().toUpperCase();
+          if (!id) return;
+          const notePart = e.note && e.note.trim() ? " # " + e.note.replace(/\r|\n/g, " ").trim() : "";
+          let expPart = "";
+          if (e.expiry && isValidCalendarDate(e.expiry)) {
+            expPart = "|" + e.expiry;
+          }
+          // NEVER write |BANNED or invalid date strings
+          if (e.disabled) {
+            out.push("# DISABLED " + id + expPart + notePart);
+          } else {
+            out.push(id + expPart + notePart);
+          }
+        });
+
+        return out.join("\n") + "\n";
+      }
+
+      function getEntryStatus(entry, today) {
+        if (entry.malformed && !entry.disabled) {
+          return { key: "warning", label: "তারিখ ভুল (Lifetime!)", pill: "pill-warning", cls: "status-warning", left: null };
+        }
+        if (entry.disabled) {
+          return { key: "disabled", label: "বন্ধ / ব্লক", pill: "pill-disabled", cls: "status-disabled", left: null };
+        }
+        if (!entry.expiry) {
+          return { key: "lifetime", label: "LIFETIME", pill: "pill-lifetime", cls: "", left: null };
+        }
+        const left = diffDays(today, entry.expiry);
+        if (left < 0) {
+          return { key: "expired", label: "মেয়াদ শেষ (" + Math.abs(left) + "d)", pill: "pill-expired", cls: "status-expired", left: left };
+        }
+        if (left <= 7) {
+          const txt = left === 0 ? "আজই শেষ!" : left + " দিন বাকি";
+          return { key: "expiring", label: txt, pill: "pill-expiring", cls: "", left: left };
+        }
+        return { key: "active", label: left + " দিন বাকি", pill: "pill-active", cls: "", left: left };
+      }
+
+      // GitHub API Calls
+      async function fetchUsersFile(silent) {
+        if (!state.cfg) {
+          setBanner("শুরু করতে উপরের ⚙ সেটিংস থেকে GitHub Username, Repo ও Fine-grained Token দিন।", "warn");
+          return;
+        }
+        setBusy(true);
+        $("btnRefresh").classList.add("spinning");
+        try {
+          const url = getApiUrl() + "?ref=" + encodeURIComponent(state.cfg.branch);
+          const res = await fetch(url, {
+            method: "GET",
+            cache: "no-store",
+            headers: {
+              "Authorization": "Bearer " + state.cfg.token,
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28"
+            }
+          });
+
+          if (res.status === 404) {
+            state.sha = null;
+            state.fileMissing = true;
+            state.rawText = "# Nexo Approved Devices\n# Format: DEVICE-ID|YYYY-MM-DD # Note\n";
+            const parsed = parseUsersTxt(state.rawText);
+            state.headerLines = parsed.headerLines;
+            state.entries = parsed.entries;
+            state.duplicates = parsed.duplicates;
+            setBanner("রিপোতে " + state.cfg.path + " ফাইলটি পাওয়া যায়নি—প্রথম ডিভাইস অ্যাপ্রুভ করলেই অটো তৈরি হয়ে যাবে।", "warn");
+            renderAll();
+            return;
+          }
+
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            if (res.status === 401) {
+              throw new Error("Token ভুল বা মেয়াদ শেষ (HTTP 401)। ⚙ সেটিংস থেকে নতুন Token দিন।");
+            }
+            if (res.status === 403) {
+              throw new Error("পারমিশন নেই (HTTP 403)। Fine-grained Token-এ Contents: Read and write দিন।");
+            }
+            throw new Error("GitHub এরর HTTP " + res.status + ": " + (errData.message || "ফাইল লোড হয়নি"));
+          }
+
+          const data = await res.json();
+          state.fileMissing = false;
+          state.sha = data.sha;
+          state.rawText = base64ToUtf8(data.content || "");
+          const parsed = parseUsersTxt(state.rawText);
+          state.headerLines = parsed.headerLines;
+          state.entries = parsed.entries;
+          state.duplicates = parsed.duplicates;
+          setBanner("", "");
+          if (!silent) toast("সফলভাবে সিঙ্ক হয়েছে (" + state.entries.length + " ডিভাইস)", "ok");
+          renderAll();
+        } catch (err) {
+          setBanner(err.message || "ইন্টারনেট বা GitHub কানেকশন সমস্যা।", "err");
+          toast(err.message || "লোড করা যায়নি", "err");
+        } finally {
+          setBusy(false);
+          $("btnRefresh").classList.remove("spinning");
+        }
+      }
+
+      async function pushUsersFile(newText, commitMsg) {
+        if (!state.cfg) {
+          openModal("settingsModal");
+          toast("আগে GitHub সেটিংস সম্পন্ন করুন।", "err");
+          return false;
+        }
+        setBusy(true);
+        try {
+          const payload = {
+            message: commitMsg,
+            content: utf8ToBase64(newText),
+            branch: state.cfg.branch
+          };
+          if (state.sha && !state.fileMissing) {
+            payload.sha = state.sha;
+          }
+
+          const res = await fetch(getApiUrl(), {
+            method: "PUT",
+            headers: {
+              "Authorization": "Bearer " + state.cfg.token,
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify(payload)
+          });
+
+          if (res.status === 409) {
+            toast("ফাইলটি অন্য কোথাও আপডেট হয়েছে—রিফ্রেশ করে আবার চেষ্টা করুন।", "err");
+            setBanner("কনফ্লিক্ট (HTTP 409): অন্য জায়গা থেকে users.txt পরিবর্তন হয়েছে। ডান উপরের ↻ Refresh বাটন চাপুন।", "err");
+            return false;
+          }
+
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            if (res.status === 401) throw new Error("Token ভুল বা মেয়াদ শেষ (401)।");
+            if (res.status === 403) throw new Error("Write পারমিশন নেই (403)। Contents: Read and write অন করুন।");
+            throw new Error("সেভ হয়নি (HTTP " + res.status + "): " + (errData.message || ""));
+          }
+
+          const data = await res.json();
+          state.sha = data.content ? data.content.sha : state.sha;
+          state.fileMissing = false;
+          state.rawText = newText;
+          const parsed = parseUsersTxt(newText);
+          state.headerLines = parsed.headerLines;
+          state.entries = parsed.entries;
+          state.duplicates = parsed.duplicates;
+          setBanner("", "");
+          renderAll();
+          return true;
+        } catch (err) {
+          toast(err.message || "সেভ ব্যর্থ হয়েছে", "err");
+          setBanner(err.message || "সেভ ব্যর্থ হয়েছে", "err");
+          return false;
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      function setBusy(flag) {
+        state.busy = flag;
+        $("btnApprove").disabled = flag;
+        $("btnSaveEdit").disabled = flag;
+        $("btnSaveRaw").disabled = flag;
+        $("btnRefresh").disabled = flag;
+      }
+
+      // Render
+      function renderAll() {
+        const today = getDhakaToday();
+        $("dhakaClock").textContent = "BDT " + today;
+
+        // Duplicate warning banner
+        const dupBox = $("dupBanner");
+        if (state.duplicates.length > 0) {
+          dupBox.classList.remove("hidden");
+          dupBox.innerHTML =
+            "<div><strong>⚠ ডুপ্লিকেট ID পাওয়া গেছে:</strong> <span class='mono'>" +
+            escapeHtml(state.duplicates.join(", ")) +
+            "</span> — অ্যাপে যেকোনো একটি লাইন বৈধ থাকলেই আনলক হয়ে যায়।</div>" +
+            "<button type='button' class='btn btn-danger btn-sm' id='btnDedup'>ক্লিন করুন</button>";
+          const btnDedup = $("btnDedup");
+          if (btnDedup) btnDedup.addEventListener("click", cleanDuplicates);
+        } else {
+          dupBox.classList.add("hidden");
+          dupBox.innerHTML = "";
+        }
+
+        // Counts
+        const counts = { all: 0, active: 0, expiring: 0, expired: 0, lifetime: 0, disabled: 0 };
+        const enriched = state.entries.map((entry, idx) => {
+          const st = getEntryStatus(entry, today);
+          counts.all++;
+          if (st.key === "active") counts.active++;
+          else if (st.key === "expiring") { counts.active++; counts.expiring++; }
+          else if (st.key === "expired") counts.expired++;
+          else if (st.key === "lifetime") counts.lifetime++;
+          else if (st.key === "disabled") counts.disabled++;
+          return { entry, idx, st };
+        });
+
+        $("stTotal").textContent = counts.all;
+        $("stActive").textContent = counts.active;
+        $("stExpiring").textContent = counts.expiring;
+        $("stExpired").textContent = counts.expired;
+        $("stLifetime").textContent = counts.lifetime;
+        $("stDisabled").textContent = counts.disabled;
+
+        // Filter & Search
+        const q = state.search.trim().toLowerCase();
+        const filtered = enriched.filter(({ entry, st }) => {
+          if (state.filter === "active" && st.key !== "active" && st.key !== "expiring") return false;
+          if (state.filter === "expiring" && st.key !== "expiring") return false;
+          if (state.filter === "expired" && st.key !== "expired") return false;
+          if (state.filter === "lifetime" && st.key !== "lifetime") return false;
+          if (state.filter === "disabled" && st.key !== "disabled" && st.key !== "warning") return false;
+          if (q) {
+            const hay = (entry.id + " " + entry.note + " " + entry.expiry + " " + entry.rawExpiry).toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        $("listCount").textContent = filtered.length;
+
+        const listEl = $("deviceList");
+        if (!state.cfg) {
+          listEl.innerHTML = "<div class='empty-state'>উপরে ⚙ সেটিংস থেকে GitHub রিপো ও Token সেট করুন।</div>";
+          return;
+        }
+        if (filtered.length === 0) {
+          listEl.innerHTML = "<div class='empty-state'>কোনো ডিভাইস পাওয়া যায়নি।</div>";
+          return;
+        }
+
+        // Keep stat and pill active state synced
+        document.querySelectorAll("[data-filter]").forEach((el) => {
+          el.classList.toggle("active", el.getAttribute("data-filter") === state.filter);
+        });
+
+        listEl.innerHTML = filtered.map(({ entry, idx, st }) => {
+          const expDisplay = entry.malformed
+            ? "ভুল তারিখ: " + escapeHtml(entry.rawExpiry)
+            : entry.expiry
+              ? "মেয়াদ: " + escapeHtml(entry.expiry)
+              : "মেয়াদ: Lifetime";
+
+          const noteHtml = entry.note
+            ? "<div class='dev-note'>" + escapeHtml(entry.note) + "</div>"
+            : "";
+
+          const toggleLabel = entry.disabled ? "চালু করুন" : "বন্ধ / ব্লক";
+          const toggleCls = entry.disabled ? "btn-success" : "btn-amber";
+
+          return (
+            "<article class='device-card " + st.cls + "'>" +
+              "<div class='dev-top'>" +
+                "<div class='dev-id mono'>" + escapeHtml(entry.id) + "</div>" +
+                "<span class='status-pill " + st.pill + "'>" + escapeHtml(st.label) + "</span>" +
+              "</div>" +
+              "<div class='dev-meta mono'><span>" + expDisplay + "</span></div>" +
+              noteHtml +
+              "<div class='dev-actions'>" +
+                "<button type='button' class='btn btn-secondary btn-sm' data-act='copy' data-idx='" + idx + "'>কপি</button>" +
+                "<button type='button' class='btn btn-success btn-sm' data-act='r7' data-idx='" + idx + "'>+৭d</button>" +
+                "<button type='button' class='btn btn-success btn-sm' data-act='r30' data-idx='" + idx + "'>+৩০d</button>" +
+                "<button type='button' class='btn btn-ghost btn-sm' data-act='edit' data-idx='" + idx + "'>এডিট</button>" +
+                "<button type='button' class='btn " + toggleCls + " btn-sm' data-act='toggle' data-idx='" + idx + "'>" + toggleLabel + "</button>" +
+                "<button type='button' class='btn btn-danger btn-sm' data-act='del' data-idx='" + idx + "'>ডিলিট</button>" +
+              "</div>" +
+            "</article>"
+          );
+        }).join("");
+      }
+
+      // Actions
+      function updateAddDatePreview() {
+        const val = $("devDateInput").value;
+        if (state.addLifetime || !val) {
+          $("datePreview").textContent = "সিলেক্ট করা: Lifetime (কোনো মেয়াদ শেষ হবে না)";
+        } else {
+          const left = diffDays(getDhakaToday(), val);
+          $("datePreview").textContent = "সিলেক্ট করা: " + val + (left >= 0 ? " (" + left + " দিন)" : " (অতীত তারিখ!)");
+        }
+      }
+
+      function applyAddPreset(daysVal) {
+        document.querySelectorAll("#presetChips .chip").forEach((c) => {
+          c.classList.toggle("active", c.getAttribute("data-days") === String(daysVal));
+        });
+        if (daysVal === "lifetime") {
+          state.addLifetime = true;
+          $("devDateInput").value = "";
+        } else {
+          state.addLifetime = false;
+          $("devDateInput").value = addDays(getDhakaToday(), Number(daysVal));
+        }
+        updateAddDatePreview();
+      }
+
+      async function handleApprove(e) {
+        e.preventDefault();
+        if (state.busy) return;
+        const rawId = $("devIdInput").value.trim().toUpperCase().replace(/\s+/g, "");
+        const note = $("devNoteInput").value.trim();
+        const dateVal = $("devDateInput").value.trim();
+
+        if (!rawId || rawId.length < 4 || /[\|\#\r\n]/.test(rawId)) {
+          toast("সঠিক Device ID লিখুন।", "err");
+          return;
+        }
+        if (!state.addLifetime && dateVal && !isValidCalendarDate(dateVal)) {
+          toast("সঠিক তারিখ (YYYY-MM-DD) দিন।", "err");
+          return;
+        }
+
+        const expiry = state.addLifetime || !dateVal ? "" : dateVal;
+        const nextEntries = state.entries.filter((x) => x.id !== rawId);
+        const existed = state.entries.some((x) => x.id === rawId);
+        const newItem = { id: rawId, expiry, rawExpiry: expiry, note, disabled: false, malformed: false };
+        nextEntries.unshift(newItem);
+
+        const nextText = serializeUsersTxt(state.headerLines, nextEntries);
+        const label = expiry || "Lifetime";
+        const ok = await pushUsersFile(nextText, "Nexo Admin: " + (existed ? "renew " : "approve ") + rawId + " (" + label + ")");
+        if (ok) {
+          $("devIdInput").value = "";
+          $("devNoteInput").value = "";
+          toast((existed ? "আপডেট হয়েছে: " : "অ্যাপ্রুভ হয়েছে: ") + rawId + " → " + label, "ok");
+        }
+      }
+
+      async function quickRenew(idx, days) {
+        if (state.busy) return;
+        const item = state.entries[idx];
+        if (!item) return;
+        const today = getDhakaToday();
+        const base = (!item.disabled && item.expiry && isValidCalendarDate(item.expiry) && item.expiry >= today)
+          ? item.expiry
+          : today;
+        const newExp = addDays(base, days);
+
+        const nextEntries = state.entries
+          .filter((x) => x.id !== item.id)
+          .slice();
+        const updated = {
+          id: item.id,
+          expiry: newExp,
+          rawExpiry: newExp,
+          note: item.note,
+          disabled: false,
+          malformed: false
+        };
+        nextEntries.splice(Math.min(idx, nextEntries.length), 0, updated);
+
+        const ok = await pushUsersFile(
+          serializeUsersTxt(state.headerLines, nextEntries),
+          "Nexo Admin: renew " + item.id + " +" + days + "d (" + newExp + ")"
+        );
+        if (ok) toast(item.id + " রিনিউ → " + newExp, "ok");
+      }
+
+      async function toggleDisabled(idx) {
+        if (state.busy) return;
+        const item = state.entries[idx];
+        if (!item) return;
+        const nextDisabled = !item.disabled;
+        const nextEntries = state.entries.filter((x) => x.id !== item.id);
+        const updated = {
+          id: item.id,
+          expiry: item.malformed ? "" : item.expiry,
+          rawExpiry: item.malformed ? "" : item.expiry,
+          note: item.note,
+          disabled: nextDisabled,
+          malformed: false
+        };
+        nextEntries.splice(Math.min(idx, nextEntries.length), 0, updated);
+
+        const ok = await pushUsersFile(
+          serializeUsersTxt(state.headerLines, nextEntries),
+          "Nexo Admin: " + (nextDisabled ? "disable " : "enable ") + item.id
+        );
+        if (ok) toast(item.id + (nextDisabled ? " বন্ধ করা হয়েছে" : " আবার চালু হয়েছে"), "ok");
+      }
+
+      async function deleteEntry(idx) {
+        if (state.busy) return;
+        const item = state.entries[idx];
+        if (!item) return;
+        if (!window.confirm(item.id + " লিস্ট থেকে পুরোপুরি ডিলিট করবেন?")) return;
+
+        const nextEntries = state.entries.filter((x) => x.id !== item.id);
+        const ok = await pushUsersFile(
+          serializeUsersTxt(state.headerLines, nextEntries),
+          "Nexo Admin: delete " + item.id
+        );
+        if (ok) toast(item.id + " ডিলিট হয়েছে", "ok");
+      }
+
+      async function cleanDuplicates() {
+        if (state.busy) return;
+        const seen = new Set();
+        const deduped = [];
+        for (const e of state.entries) {
+          if (!seen.has(e.id)) {
+            seen.add(e.id);
+            deduped.push(e);
+          }
+        }
+        const ok = await pushUsersFile(
+          serializeUsersTxt(state.headerLines, deduped),
+          "Nexo Admin: clean duplicate device IDs"
+        );
+        if (ok) toast("ডুপ্লিকেট লাইনগুলো ক্লিন করা হয়েছে।", "ok");
+      }
+
+      function openEditModal(idx) {
+        const item = state.entries[idx];
+        if (!item) return;
+        state.editIndex = idx;
+        $("editId").value = item.id;
+        $("editNote").value = item.note;
+        $("editDate").value = item.expiry || "";
+        state.editLifetime = !item.expiry;
+        openModal("editModal");
+      }
+
+      async function handleEditSave(e) {
+        e.preventDefault();
+        if (state.busy || state.editIndex < 0) return;
+        const item = state.entries[state.editIndex];
+        if (!item) return;
+
+        const note = $("editNote").value.trim();
+        const dateVal = $("editDate").value.trim();
+        if (!state.editLifetime && dateVal && !isValidCalendarDate(dateVal)) {
+          toast("সঠিক তারিখ দিন।", "err");
+          return;
+        }
+        const expiry = state.editLifetime || !dateVal ? "" : dateVal;
+        const nextEntries = state.entries.filter((x) => x.id !== item.id);
+        const updated = {
+          id: item.id,
+          expiry,
+          rawExpiry: expiry,
+          note,
+          disabled: item.disabled,
+          malformed: false
+        };
+        nextEntries.splice(Math.min(state.editIndex, nextEntries.length), 0, updated);
+
+        const ok = await pushUsersFile(
+          serializeUsersTxt(state.headerLines, nextEntries),
+          "Nexo Admin: edit " + item.id + " (" + (expiry || "Lifetime") + ")"
+        );
+        if (ok) {
+          closeModal("editModal");
+          toast("আপডেট সফল হয়েছে!", "ok");
+        }
+      }
+
+      async function copyToClipboard(text, msg) {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast(msg || "কপি হয়েছে!", "ok");
+        } catch (e) {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand("copy");
+            toast(msg || "কপি হয়েছে!", "ok");
+          } catch (err) {
+            toast("কপি করা যায়নি।", "err");
+          }
+          ta.remove();
+        }
+      }
+
+      function exportBackup() {
+        const text = serializeUsersTxt(state.headerLines, state.entries);
+        const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "nexo-users-backup-" + getDhakaToday() + ".txt";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        toast("ব্যাকআপ ডাউনলোড হচ্ছে...", "ok");
+      }
+
+      // Wire events
+      $("addForm").addEventListener("submit", handleApprove);
+      $("editForm").addEventListener("submit", handleEditSave);
+
+      $("devIdInput").addEventListener("input", () => {
+        const v = $("devIdInput").value.trim().toUpperCase().replace(/\s+/g, "");
+        if (!v) {
+          $("idHint").textContent = "ক্লিপবোর্ড থেকে পেস্ট করলে অটো বড় হাতের হবে। আগে থেকে থাকলে আপডেট হবে।";
+          $("idHint").className = "hint";
+        } else if (KNOWN_ID_RE.test(v)) {
+          $("idHint").textContent = "✓ ফরম্যাট সঠিক (" + v.length + " অক্ষর)";
+          $("idHint").className = "hint";
+        } else {
+          $("idHint").textContent = "নোট: সাধারণ ফরম্যাট DEV-XXXX-XXXX বা NEXO-XXXX-XXXX (কাস্টম হলে সেভ করতে পারবেন)।";
+          $("idHint").className = "hint warn-text";
+        }
+      });
+
+      $("devDateInput").addEventListener("change", () => {
+        state.addLifetime = !$("devDateInput").value;
+        document.querySelectorAll("#presetChips .chip").forEach((c) => {
+          c.classList.toggle("active", state.addLifetime && c.getAttribute("data-days") === "lifetime");
+        });
+        updateAddDatePreview();
+      });
+
+      $("editDate").addEventListener("change", () => {
+        state.editLifetime = !$("editDate").value;
+      });
+
+      $("btnPasteId").addEventListener("click", async () => {
+        try {
+          const t = await navigator.clipboard.readText();
+          if (t) {
+            $("devIdInput").value = t.trim().toUpperCase().replace(/\s+/g, "");
+            $("devIdInput").dispatchEvent(new Event("input"));
+            toast("পেস্ট হয়েছে!", "ok");
+          }
+        } catch (e) {
+          toast("বক্সে চেপে ধরে Paste করুন।", "err");
+        }
+      });
+
+      document.querySelectorAll("#presetChips .chip").forEach((chip) => {
+        chip.addEventListener("click", () => applyAddPreset(chip.getAttribute("data-days")));
+      });
+
+      document.querySelectorAll("#editPresetChips .chip").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const v = chip.getAttribute("data-edays");
+          if (v === "lifetime") {
+            state.editLifetime = true;
+            $("editDate").value = "";
+          } else {
+            state.editLifetime = false;
+            const today = getDhakaToday();
+            const cur = $("editDate").value;
+            const base = (cur && isValidCalendarDate(cur) && cur >= today) ? cur : today;
+            $("editDate").value = addDays(base, Number(v));
+          }
+        });
+      });
+
+      document.querySelectorAll("[data-filter]").forEach((el) => {
+        el.addEventListener("click", () => {
+          state.filter = el.getAttribute("data-filter");
+          renderAll();
+        });
+      });
+
+      $("searchInput").addEventListener("input", (e) => {
+        state.search = e.target.value;
+        renderAll();
+      });
+
+      $("deviceList").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-act]");
+        if (!btn) return;
+        const idx = Number(btn.getAttribute("data-idx"));
+        const act = btn.getAttribute("data-act");
+        if (act === "copy") copyToClipboard(state.entries[idx].id, "Device ID কপি হয়েছে!");
+        else if (act === "r7") quickRenew(idx, 7);
+        else if (act === "r30") quickRenew(idx, 30);
+        else if (act === "edit") openEditModal(idx);
+        else if (act === "toggle") toggleDisabled(idx);
+        else if (act === "del") deleteEntry(idx);
+      });
+
+      $("btnRefresh").addEventListener("click", () => fetchUsersFile(false));
+      $("btnCopyRaw").addEventListener("click", () => copyToClipboard(getRawUrl(), "Raw URL কপি হয়েছে!"));
+      $("btnExport").addEventListener("click", exportBackup);
+
+      $("btnSettings").addEventListener("click", () => {
+        if (state.cfg) {
+          $("cfgOwner").value = state.cfg.owner;
+          $("cfgRepo").value = state.cfg.repo;
+          $("cfgBranch").value = state.cfg.branch;
+          $("cfgPath").value = state.cfg.path;
+          $("cfgToken").value = state.cfg.token;
+        }
+        openModal("settingsModal");
+      });
+
+      $("btnToggleToken").addEventListener("click", () => {
+        const inp = $("cfgToken");
+        const isPw = inp.type === "password";
+        inp.type = isPw ? "text" : "password";
+        $("btnToggleToken").textContent = isPw ? "লুকান" : "দেখুন";
+      });
+
+      $("settingsForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const cfg = {
+          owner: $("cfgOwner").value.trim(),
+          repo: $("cfgRepo").value.trim(),
+          branch: $("cfgBranch").value.trim() || "main",
+          path: $("cfgPath").value.trim().replace(/^\/+/, "") || "users.txt",
+          token: $("cfgToken").value.trim()
+        };
+        if (!cfg.owner || !cfg.repo || !cfg.token) {
+          toast("সব তথ্য সঠিকভাবে পূরণ করুন।", "err");
+          return;
+        }
+        state.cfg = cfg;
+        saveConfig(cfg);
+        updateHeaderMeta();
+        closeModal("settingsModal");
+        await fetchUsersFile(false);
+      });
+
+      $("btnClearToken").addEventListener("click", () => {
+        if (!window.confirm("এই ব্রাউজার থেকে GitHub Token মুছে ফেলবেন?")) return;
+        clearConfig();
+        closeModal("settingsModal");
+        setBanner("টোকেন মুছে ফেলা হয়েছে। আবার কানেক্ট করতে ⚙ সেটিংস খুলুন।", "warn");
+        toast("টোকেন মুছে ফেলা হয়েছে", "ok");
+      });
+
+      $("btnRaw").addEventListener("click", () => {
+        $("rawTextarea").value = state.rawText || serializeUsersTxt(state.headerLines, state.entries);
+        openModal("rawModal");
+      });
+
+      $("btnCopyRawContent").addEventListener("click", () => {
+        copyToClipboard($("rawTextarea").value, "users.txt কপি হয়েছে!");
+      });
+
+      $("btnSaveRaw").addEventListener("click", async () => {
+        if (state.busy) return;
+        const txt = $("rawTextarea").value.replace(/\r\n/g, "\n");
+        const ok = await pushUsersFile(txt.endsWith("\n") ? txt : txt + "\n", "Nexo Admin: raw users.txt update");
+        if (ok) {
+          closeModal("rawModal");
+          toast("Raw users.txt সেভ হয়েছে!", "ok");
+        }
+      });
+
+      document.querySelectorAll("[data-close]").forEach((btn) => {
+        btn.addEventListener("click", () => closeModal(btn.getAttribute("data-close")));
+      });
+
+      document.querySelectorAll(".modal-backdrop").forEach((bd) => {
+        bd.addEventListener("click", (e) => {
+          if (e.target === bd) bd.classList.remove("open");
+        });
+      });
+
+      // Init
+      applyAddPreset(30);
+      state.cfg = loadConfig();
+      updateHeaderMeta();
+      renderAll();
+
+      if (state.cfg) {
+        fetchUsersFile(true);
+      } else {
+        setBanner("শুরু করতে ডান উপরের ⚙ সেটিংসে ক্লিক করে আপনার GitHub Username, Repo ও Fine-grained Token বসান।", "warn");
+      }
+    })();
+  </script>
+</body>
+</html>
