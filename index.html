@@ -252,18 +252,21 @@ const AuthService = {
     const user = {id: uid(), role: 'owner', name, email: email.toLowerCase(), status: 'active', created: Date.now(), ...cred};
     Store.update(db => db.users.push(user));
     this.writeSession({userId: user.id, stamp: user.hash, exp: Date.now() + 12*36e5}, false);
-    await BackupService.enable(password);
+    const wrap = await BackupService.wrap(password);
+    Store.update(db => { db.users.find(u => u.id === user.id).wrap = wrap; });
     LogService.add('Owner setup', email, 'Workspace created');
   },
   async verify(user, password) { return !!user && await hashPassword(password, user.salt) === user.hash; },
   async login(email, password, remember) {
+    try { await BackupService.pullFor(email.trim().toLowerCase(), password); }
+    catch (e) { if (!Store.load().users.length) throw e; }
     const u = Store.load().users.find(x => x.email === email.trim().toLowerCase());
     if (!await this.verify(u, password)) throw new Error('Incorrect email or password.');
     if (u.status === 'suspended') throw new Error('This account is suspended. Contact the Owner.');
     if (u.expires && u.expires < today()) throw new Error('This admin account has expired. Contact the Owner.');
     this.previewId = null;
     this.writeSession({userId: u.id, stamp: u.hash, exp: Date.now() + (remember ? 30*24 : 12) * 36e5}, remember);
-    if (u.role === 'owner' && !Store.load().backup?.key) await BackupService.enable(password);
+    if (!u.wrap || !Store.load().backup?.key) { const wrap = await BackupService.wrap(password); Store.update(db => { db.users.find(x => x.id === u.id).wrap = wrap; }); }
     LogService.add('Sign in', u.email, 'Successful sign in');
   },
   logout() { if (this.real()) LogService.add('Sign out', this.real().email, ''); this.previewId = null; this.clearSession(); },
@@ -274,7 +277,8 @@ const AuthService = {
     const cred = await makeCredential(next), s = this.session();
     Store.update(db => Object.assign(db.users.find(u => u.id === me.id), cred));
     this.writeSession({...s, stamp: cred.hash}, s.remember);
-    if (me.role === 'owner') await BackupService.enable(next);
+    const wrap = await BackupService.wrap(next);
+    Store.update(db => { db.users.find(u => u.id === me.id).wrap = wrap; });
     LogService.add('Password changed', me.email, '');
   }
 };
@@ -362,7 +366,7 @@ const GitHub = {
   async request(url, s, opts = {}) {
     if (!navigator.onLine) throw new Error('You are offline. Nothing was changed.');
     let res;
-    try { res = await fetch(url, {cache:'no-store', ...opts, headers:{Authorization:'Bearer ' + s.token, Accept:'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28'}}); }
+    try { res = await fetch(url, {cache:'no-store', ...opts, headers:{...(s.token ? {Authorization:'Bearer ' + s.token} : {}), Accept:'application/vnd.github+json', 'X-GitHub-Api-Version':'2022-11-28'}}); }
     catch (e) { throw new Error('Could not reach GitHub. Check your connection.'); }
     if (res.ok) return res.json();
     const body = await res.json().catch(() => ({}));
@@ -407,6 +411,7 @@ const DataService = {
   mutate(change, message) {
     const run = async () => {
       const s = Store.load().settings;
+      if (!s.token && Store.load().backup?.sha) { tokenModal(); throw this.invalid('Connect this device with the GitHub token first.'); }
       if (!s.token) { const lines = Codec.parse(Store.load().localText); const out = change(lines); Store.update(db => { db.localText = Codec.stringify(out.lines); }); return out.result; }
       this.sync = {state:'syncing', error:'', busy:true};
       try {
@@ -560,10 +565,37 @@ const BackupService = {
     return toB64(new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt: fromB64(salt), iterations: 600000}, base, 256)));
   },
   aes(key, use) { return crypto.subtle.importKey('raw', fromB64(key), 'AES-GCM', false, [use]); },
-  /* Called with the Owner password at setup, sign in and password change. */
-  async enable(password) {
-    const salt = toB64(crypto.getRandomValues(new Uint8Array(16))), key = await this.derive(password, salt);
-    Store.update(db => { db.backup = {...db.backup, salt, key, hash:''}; });
+  emailId(email) { return hashPassword(email, 'blacksky-user'); },
+  /* One random data key; each account keeps a copy locked with its own password. */
+  async wrap(password) {
+    if (!Store.load().backup?.key) Store.update(db => { db.backup = {key: toB64(crypto.getRandomValues(new Uint8Array(32))), hash:''}; });
+    const salt = toB64(crypto.getRandomValues(new Uint8Array(16))), iv = crypto.getRandomValues(new Uint8Array(12));
+    const k = await crypto.subtle.encrypt({name:'AES-GCM', iv}, await this.aes(await this.derive(password, salt), 'encrypt'), fromB64(Store.load().backup.key));
+    return {salt, iv: toB64(iv), k: toB64(new Uint8Array(k))};
+  },
+  async open(key, iv, data) { return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv: fromB64(iv)}, await this.aes(key, 'decrypt'), fromB64(data))); },
+  async exists() { return !!await this.remote(this.config()); },
+  /* Loads the GitHub copy if it is newer and this email and password can open it. */
+  async pullFor(email, password, force) {
+    const cfg = this.config(), file = await this.remote(cfg);
+    if (!file || (!force && file.sha === Store.load().backup?.sha)) return false;
+    const box = JSON.parse(file.text), id = await this.emailId(email);
+    let key, d;
+    try {
+      if (box.v === 1) key = await this.derive(password, box.salt);
+      else {
+        const w = box.wraps.find(x => x.u === id); if (!w) return false;
+        key = toB64(await this.open(await this.derive(password, w.salt), w.iv, w.k));
+      }
+      d = JSON.parse(new TextDecoder().decode(await this.open(key, box.iv, box.data)));
+    } catch (e) { return false; }
+    const problem = validSnapshot(d); if (problem) throw new Error(problem);
+    Store.update(db => {
+      Object.assign(db, {users: d.users, logs: d.logs, localText: d.usersTxt, cache: null, settings: {...db.settings, ...d.settings, token: db.settings.token}, backup: {key, sha: file.sha, hash:'', at: Date.now()}});
+    });
+    this.state = {busy:false, error:'', conflict:false};
+    applyTheme();
+    return true;
   },
   payload() {
     const db = Store.load(), settings = {...db.settings}; delete settings.token;
@@ -574,9 +606,9 @@ const BackupService = {
   },
   async run(force) {
     const b = Store.load().backup, cfg = this.config();
-    if (this.state.busy || !cfg.token || !b?.key || (this.state.conflict && !force)) return false;
+    if (this.state.busy || !cfg.token || !b?.key || (this.state.conflict && !force) || !AuthService.real()) return false;
     const json = JSON.stringify(this.payload());
-    const hash = await hashPassword(json, b.salt + cfg.repo);
+    const hash = await hashPassword(json, 'v2' + cfg.repo);
     if (hash === b.hash && !force) return false;
     this.state.busy = true;
     try {
@@ -585,38 +617,42 @@ const BackupService = {
       if (old && old.sha !== b.sha && !force) { this.state = {busy:false, error:'', conflict:true}; refresh(); return false; }
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const data = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, await this.aes(b.key, 'encrypt'), new TextEncoder().encode(json)));
-      const res = await GitHub.write(cfg, JSON.stringify({app:'blacksky-backup', v:1, salt: b.salt, iv: toB64(iv), data: toB64(data)}) + '\n', old?.sha, 'BLACK SKY: auto backup');
+      const res = await GitHub.write(cfg, JSON.stringify({app:'blacksky-backup', v:2, wraps: await Promise.all(Store.load().users.filter(u => u.wrap).map(async u => ({u: await this.emailId(u.email), ...u.wrap}))), iv: toB64(iv), data: toB64(data)}) + '\n', old?.sha, 'BLACK SKY: auto backup');
       Store.update(db => { Object.assign(db.backup, {sha: res.content.sha, hash, at: Date.now()}); });
       const changed = this.state.error || this.state.conflict;
       this.state = {busy:false, error:'', conflict:false}; if (changed || S.view === 'backup') refresh();
       return true;
     } catch (e) { this.state = {busy:false, error:e.message, conflict:false}; refresh(); return false; }
   },
-  async restore(token, password) {
-    const cfg = this.config(token);
-    const file = await this.remote(cfg);
-    if (!file) throw new Error('No backup file found on GitHub.');
-    const box = JSON.parse(file.text), key = await this.derive(password, box.salt);
-    let d;
-    try { d = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM', iv: fromB64(box.iv)}, await this.aes(key, 'decrypt'), fromB64(box.data)))); }
-    catch (e) { throw new Error('Wrong password. Use the Owner password that made this backup.'); }
-    const problem = validSnapshot(d); if (problem) throw new Error(problem);
-    Store.update(db => {
-      Object.assign(db, {users: d.users, logs: d.logs, localText: d.usersTxt, cache: null, settings: {...db.settings, ...d.settings, token: cfg.token}, backup: {salt: box.salt, key, sha: file.sha, hash:'', at: Date.now()}});
-    });
-    this.state = {busy:false, error:'', conflict:false};
-    AuthService.previewId = null; AuthService.clearSession(); Modal.closeAll(); applyTheme(); renderAuth();
+  async restore(token, email, password) {
+    const before = Store.load().settings.token;
+    Store.update(db => { db.settings.token = token; });
+    let ok = false;
+    try { ok = await this.pullFor(email, password, true); }
+    finally { if (!ok) Store.update(db => { db.settings.token = before; }); }
+    if (!ok) throw new Error('No backup found for this email and password.');
+    AuthService.previewId = null; AuthService.clearSession(); Modal.closeAll(); renderAuth();
     Toast.show('Data restored. Sign in to continue.');
   }
 };
+/* Asked once on each new phone or computer. */
+function tokenModal() {
+  Modal.open({title:'Connect this device', body: '<p class="muted small mb-2">Paste the GitHub token once. Without it, changes cannot be saved from this device.</p>' + field('GitHub token','ctoken','type="password" autocomplete="off" placeholder="github_pat_..."'),
+    actions:[{label:'Later'}, {label:'Connect', cls:'primary', submit:true, run: async el => {
+      const token = $('#f-ctoken', el).value.trim(); if (!token) throw new Error('Paste the token.');
+      await GitHub.read({...Store.load().settings, token});
+      Store.update(db => { db.settings.token = token; }); Toast.show('Device connected.'); await syncNow(true);
+    }}]});
+}
 function restoreModal() {
   const s = Store.load().settings;
   Modal.open({title:'Restore from GitHub', body: `<p class="muted small mb-2">Reads ${esc(APP_CONFIG.BACKUP_PATH)} from your repository. This replaces the data in this browser.</p>` +
-      field('GitHub token','rtoken',`type="password" autocomplete="off" placeholder="${s.token ? 'Saved token will be used' : 'github_pat_...'}"`) + pwField('Owner password','rpass','current-password'),
+      field('Email','remail','type="email" autocomplete="username"') + field('GitHub token','rtoken',`type="password" autocomplete="off" placeholder="${s.token ? 'Saved token will be used' : 'github_pat_...'}"`) + pwField('Password','rpass','current-password'),
     actions:[{label:'Cancel'}, {label:'Restore', cls:'primary', submit:true, run: async el => {
       const token = $('#f-rtoken', el).value.trim() || s.token, pw = $('#f-rpass', el).value;
-      if (!token || !pw) throw new Error('Enter the token and the password.');
-      await BackupService.restore(token, pw);
+      const email = $('#f-remail', el).value.trim().toLowerCase();
+      if (!token || !pw || !email) throw new Error('Enter the email, token and password.');
+      await BackupService.restore(token, email, pw);
     }}]});
 }
 
@@ -627,7 +663,8 @@ const TeamService = {
     AuthService.requireOwner();
     email = email.toLowerCase();
     const cred = await makeCredential(password);
-    const user = {id: uid(), role:'admin', name, email, status, quota: quota || 0, expires: expires || '', perms, added: [], created: Date.now(), ...cred};
+    const wrap = await BackupService.wrap(password);
+    const user = {wrap, id: uid(), role:'admin', name, email, status, quota: quota || 0, expires: expires || '', perms, added: [], created: Date.now(), ...cred};
     Store.update(db => { if (db.users.some(u => u.email === email)) throw new Error('That email is already in use.'); db.users.push(user); });
     LogService.add('Admin created', email, name);
     return user;
@@ -637,7 +674,7 @@ const TeamService = {
     const u = Store.update(db => { const a = db.users.find(x => x.id === id && x.role === 'admin'); Object.assign(a, patch); return a; });
     LogService.add(action, u.email, detail);
   },
-  async resetPassword(id, password) { this.patch(id, await makeCredential(password), 'Admin password reset'); },
+  async resetPassword(id, password) { this.patch(id, {...await makeCredential(password), wrap: await BackupService.wrap(password)}, 'Admin password reset'); },
   remove(id) {
     AuthService.requireOwner();
     const u = Store.load().users.find(x => x.id === id && x.role === 'admin');
@@ -730,8 +767,17 @@ function paintStrength(root, pw) {
 }
 
 /* ---------- Setup & Login screens ---------- */
+let CLOUD; /* true: a workspace exists on GitHub; false: none */
 function renderAuth() {
-  const setup = !Store.load().users.some(u => u.role === 'owner');
+  const hasOwner = Store.load().users.some(u => u.role === 'owner');
+  if (!hasOwner && CLOUD === undefined) {
+    $('#app').innerHTML = '<div class="min-h-screen flex items-center justify-center muted">Checking workspace…</div>';
+    BackupService.exists().then(v => { CLOUD = v; renderAuth(); }, e => {
+      $('#app').innerHTML = `<div class="min-h-screen flex flex-col gap-3 items-center justify-center p-5 text-center"><p class="muted">${esc(e.message)}</p><button class="btn" onclick="renderAuth()">Retry</button></div>`;
+    });
+    return;
+  }
+  const setup = !hasOwner && !CLOUD;
   const lockedEmail = APP_CONFIG.DEFAULT_OWNER_EMAIL.trim().toLowerCase();
   const form = setup ? `
     <h1 style="font-size:24px">Create the Owner account</h1><p class="muted mb-4">This browser becomes the control center.</p>
@@ -1097,41 +1143,4 @@ function wireCred(el, email) {
 }
 function readLimits(el) {
   const q = $('#f-quota', el).value;
-  if (q && !(Number.isInteger(+q) && +q > 0)) throw new Error('Quota must be a whole number above zero.');
-  return {quota: q ? +q : 0, expires: $('#f-expires', el).value};
-}
-function newAdminModal() {
-  Modal.open({title:'Create Admin',
-    body: field('Name','name','maxlength="40"') + field('Gmail','email','type="email" placeholder="admin@gmail.com" autocomplete="off"') + pwField('Password','password','new-password',genButton) + strengthBar() + copyCredButton +
-      `<label class="lb">Status</label><select class="in mb-2" id="f-status"><option value="active">Active</option><option value="suspended">Suspended</option></select>` + limitFields({}) + `<label class="lb mt-2">Permissions</label>` + permToggles(DEFAULT_PERMS()),
-    onMount: el => wireCred(el, () => $('#f-email', el).value.trim()),
-    actions:[{label:'Cancel'}, {label:'Create Admin', cls:'primary', submit:true, run: async el => {
-      const name = $('#f-name', el).value.trim(), email = $('#f-email', el).value.trim(), password = $('#f-password', el).value;
-      if (name.length < 2) throw new Error('Enter a name.');
-      if (!isGmail(email)) throw new Error('Enter a valid @gmail.com address.');
-      if (passwordProblem(password)) throw new Error(passwordProblem(password));
-      await TeamService.create({name, email, password, status: $('#f-status', el).value, perms: readPerms(el), ...readLimits(el)});
-      Toast.show(`Admin ${name} created.`); refresh();
-    }}]});
-}
-function adminAction(act, id, btn) {
-  const a = TeamService.admins().find(x => x.id === id); if (!a) return;
-  guard(async () => {
-    AuthService.requireOwner();
-    if (act === 'perms') Modal.open({title:`Permissions: ${a.name}`, body: limitFields(a) + permToggles(a.perms), actions:[{label:'Cancel'}, {label:'Save', cls:'primary', submit:true, run: el => {
-      TeamService.patch(id, {perms: readPerms(el), ...readLimits(el)}, 'Permissions changed'); Toast.show('Permissions saved.'); refresh(); }}]});
-    if (act === 'reset') Modal.open({title:`Reset password: ${a.name}`, body: pwField('New password','password','new-password',genButton) + strengthBar() + copyCredButton, onMount: el => wireCred(el, () => a.email),
-      actions:[{label:'Cancel'}, {label:'Reset password', cls:'primary', submit:true, run: async el => {
-        const pw = $('#f-password', el).value; if (passwordProblem(pw)) throw new Error(passwordProblem(pw));
-        await TeamService.resetPassword(id, pw); Toast.show('Password reset. Active sessions for this admin are signed out.'); }}]});
-    if (act === 'preview') { AuthService.previewId = id; go('overview'); }
-    if (act === 'toggle') { const s = a.status === 'suspended' ? 'active' : 'suspended'; TeamService.patch(id, {status:s}, s === 'active' ? 'Admin activated' : 'Admin suspended'); Toast.show(`${a.name} is now ${s}.`); refresh(); }
-    if (act === 'copy') copyText(loginText(a.email), btn);
-    if (act === 'delete' && await Modal.confirm('Delete admin?', `${a.name} (${a.email}) will lose access. Devices they added stay approved.`, 'Delete admin', true)) { TeamService.remove(id); Toast.show('Admin deleted.'); refresh(); }
-  });
-}
-function editModal(id) {
-  const d = DataService.devices().find(x => x.id === id); if (!d) return;
-  const canDate = AuthService.can('canExtendExpiry'), canLife = AuthService.can('canSetLifetime');
-  Modal.open({title:'Edit device', body: `<div class="mono font-bold mb-3" style="color:var(--accent)">${esc(d.id)}</div>` +
-      field('Note','note',`value="${esc
+  if (q && !(Number.isInteger(+q) && +q > 0)) throw new Error('Quota must be a whole number
