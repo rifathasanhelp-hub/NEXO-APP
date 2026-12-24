@@ -1143,4 +1143,400 @@ function wireCred(el, email) {
 }
 function readLimits(el) {
   const q = $('#f-quota', el).value;
-  if (q && !(Number.isInteger(+q) && +q > 0)) throw new Error('Quota must be a whole number
+  if (q && !(Number.isInteger(+q) && +q > 0)) throw new Error('Quota must be a whole number above zero.');
+  return {quota: q ? +q : 0, expires: $('#f-expires', el).value};
+}
+function newAdminModal() {
+  Modal.open({title:'Create Admin',
+    body: field('Name','name','maxlength="40"') + field('Gmail','email','type="email" placeholder="admin@gmail.com" autocomplete="off"') + pwField('Password','password','new-password',genButton) + strengthBar() + copyCredButton +
+      `<label class="lb">Status</label><select class="in mb-2" id="f-status"><option value="active">Active</option><option value="suspended">Suspended</option></select>` + limitFields({}) + `<label class="lb mt-2">Permissions</label>` + permToggles(DEFAULT_PERMS()),
+    onMount: el => wireCred(el, () => $('#f-email', el).value.trim()),
+    actions:[{label:'Cancel'}, {label:'Create Admin', cls:'primary', submit:true, run: async el => {
+      const name = $('#f-name', el).value.trim(), email = $('#f-email', el).value.trim(), password = $('#f-password', el).value;
+      if (name.length < 2) throw new Error('Enter a name.');
+      if (!isGmail(email)) throw new Error('Enter a valid @gmail.com address.');
+      if (passwordProblem(password)) throw new Error(passwordProblem(password));
+      await TeamService.create({name, email, password, status: $('#f-status', el).value, perms: readPerms(el), ...readLimits(el)});
+      Toast.show(`Admin ${name} created.`); refresh();
+    }}]});
+}
+function adminAction(act, id, btn) {
+  const a = TeamService.admins().find(x => x.id === id); if (!a) return;
+  guard(async () => {
+    AuthService.requireOwner();
+    if (act === 'perms') Modal.open({title:`Permissions: ${a.name}`, body: limitFields(a) + permToggles(a.perms), actions:[{label:'Cancel'}, {label:'Save', cls:'primary', submit:true, run: el => {
+      TeamService.patch(id, {perms: readPerms(el), ...readLimits(el)}, 'Permissions changed'); Toast.show('Permissions saved.'); refresh(); }}]});
+    if (act === 'reset') Modal.open({title:`Reset password: ${a.name}`, body: pwField('New password','password','new-password',genButton) + strengthBar() + copyCredButton, onMount: el => wireCred(el, () => a.email),
+      actions:[{label:'Cancel'}, {label:'Reset password', cls:'primary', submit:true, run: async el => {
+        const pw = $('#f-password', el).value; if (passwordProblem(pw)) throw new Error(passwordProblem(pw));
+        await TeamService.resetPassword(id, pw); Toast.show('Password reset. Active sessions for this admin are signed out.'); }}]});
+    if (act === 'preview') { AuthService.previewId = id; go('overview'); }
+    if (act === 'toggle') { const s = a.status === 'suspended' ? 'active' : 'suspended'; TeamService.patch(id, {status:s}, s === 'active' ? 'Admin activated' : 'Admin suspended'); Toast.show(`${a.name} is now ${s}.`); refresh(); }
+    if (act === 'copy') copyText(loginText(a.email), btn);
+    if (act === 'delete' && await Modal.confirm('Delete admin?', `${a.name} (${a.email}) will lose access. Devices they added stay approved.`, 'Delete admin', true)) { TeamService.remove(id); Toast.show('Admin deleted.'); refresh(); }
+  });
+}
+function editModal(id) {
+  const d = DataService.devices().find(x => x.id === id); if (!d) return;
+  const canDate = AuthService.can('canExtendExpiry'), canLife = AuthService.can('canSetLifetime');
+  Modal.open({title:'Edit device', body: `<div class="mono font-bold mb-3" style="color:var(--accent)">${esc(d.id)}</div>` +
+      field('Note','note',`value="${esc(d.note)}" maxlength="120" ${AuthService.can('canEditNote') ? '' : 'disabled'}`) +
+      field('Expiry date (empty = Lifetime)','expiry',`type="date" value="${validDate(d.expiry) ? d.expiry : ''}" ${canDate ? '' : 'disabled'}`) +
+      field('End time (optional, empty = end of day)','until',`type="time" value="${d.until.slice(11)}" ${canDate ? '' : 'disabled'}`) +
+      `<button type="button" class="chip" data-life ${canDate && canLife ? '' : 'disabled'}>Set Lifetime</button>`,
+    onMount: el => $('[data-life]', el).onclick = () => { $('#f-expiry', el).value = ''; $('#f-until', el).value = ''; el.dataset.life = '1'; },
+    actions:[{label:'Cancel'}, {label:'Save changes', cls:'primary', submit:true, run: async el => {
+      const input = $('#f-expiry', el).value;
+      /* A disabled or untouched empty date keeps the stored value; only the Lifetime button or clearing a real date removes it. */
+      const expiry = !canDate ? d.expiry : input ? input : (el.dataset.life || validDate(d.expiry) || !d.expiry) ? '' : d.expiry;
+      const time = $('#f-until', el).value, until = !canDate ? d.until : expiry && time ? `${expiry}T${time}` : '';
+      await perform(() => DataService.act([id], 'edit', {note: $('#f-note', el).value, expiry, until}), 'Device updated.');
+    }}]});
+}
+function deviceAction(act, id, btn) {
+  if (act === 'copy') return copyText(id, btn);
+  if (act === 'edit') return editModal(id);
+  if (act === 'custom') return customExtend([id]);
+  guard(async () => {
+    if (act === '7' || act === '30') return perform(() => DataService.act([id], 'extend', cleanDur({d: +act})), `${id} extended by ${act} days.`);
+    if (act === 'delete' && !await Modal.confirm('Delete device?', `${id} will be removed from users.txt and lose access.`, 'Delete', true)) return;
+    await perform(() => DataService.act([id], act), `${id} ${{block:'blocked', unblock:'unblocked', delete:'deleted'}[act]}.`);
+  });
+}
+const deviceCSV = ds => csv([['Device ID','Note','Expiry','Status'], ...ds.map(d => [d.id, d.note, showExpiry(d) || 'Lifetime', statusOf(d).key])]);
+function bulkAction(act) {
+  const ids = [...S.dev.sel];
+  if (act === 'clear') { S.dev.sel.clear(); return render(false); }
+  guard(async () => {
+    if (act === 'export') { AuthService.require('canExportBackup'); download(`blacksky-selected-${today()}.csv`, deviceCSV(DataService.devices().filter(d => S.dev.sel.has(d.id))), 'text/csv'); return LogService.add('Exported', 'Selected devices', `${ids.length} rows`); }
+    if (act === 'block' && !await Modal.confirm('Block selected?', `${ids.length} device(s) will lose access.`, 'Block', true)) return;
+    await perform(() => act === 'block' ? DataService.act(ids, 'block') : DataService.act(ids, 'extend', cleanDur({d: +act})), n => `${n} device(s) updated.`);
+    S.dev.sel.clear(); refresh();
+  });
+}
+
+function customExtend(ids) {
+  if (!ids.length) return;
+  Modal.open({title: ids.length === 1 ? `Add time: ${ids[0]}` : `Add time to ${ids.length} devices`, body: durInputs({}, 'data-x-dur') + '<p class="small muted">Added to the current expiry, or from now if it has ended.</p>',
+    actions:[{label:'Cancel'}, {label:'Add time', cls:'primary', submit:true, run: async el => {
+      const dur = cleanDur(Object.fromEntries($$('[data-x-dur]', el).map(i => [i.getAttribute('data-x-dur'), i.value])));
+      if (!hasDur(dur)) throw new Error('Enter months, days, hours or minutes.');
+      await perform(() => DataService.act(ids, 'extend', dur), `Added ${durText(dur)}.`);
+      S.dev.sel.clear(); refresh();
+    }}]});
+}
+
+/* Add Device */
+async function submitAdd() {
+  const a = S.add, err = t => { const e = $('#addErr'); if (e) e.textContent = t; };
+  err('');
+  const {expiry, until} = chosen();
+  if (!a.lifetime && !expiry) return err('Pick an expiry date or choose Lifetime.');
+  let items;
+  if (a.tab === 'single') {
+    if (!ID_RE.test(a.id)) return err('Enter a complete Device ID, for example DEV-A1B2-C3D4.');
+    items = [{id: a.id, note: a.note, expiry, until}];
+  } else {
+    const rows = parseBulk();
+    if (!rows.length) return err('Enter at least one Device ID.');
+    if (rows.some(r => !r.ok)) return err('Fix the invalid or repeated IDs first.');
+    items = rows.map(r => ({id: r.id, note: r.note, expiry, until}));
+  }
+  const btn = $('#addForm [type=submit]'); if (btn.disabled) return; btn.disabled = true;
+  try {
+    if (DataService.live()) await DataService.pull();
+    const have = DataService.devices(), dups = items.filter(i => have.some(d => d.id === i.id));
+    let update = false;
+    if (dups.length) {
+      const choice = await new Promise(resolve => {
+        let c = null;
+        const d = have.find(x => x.id === dups[0].id);
+        Modal.open({title: dups.length > 1 ? `${dups.length} devices already exist` : 'Device already exists',
+          body: `<p class="muted">${esc(dups.slice(0,5).map(x => x.id).join(', '))}${dups.length > 5 ? '…' : ''}${dups.length === 1 ? ` currently expires: <b class="mono">${esc(showExpiry(d) || 'never')}</b>.` : ''} Update to the chosen duration, or extend from the current expiry?${d.blocked ? ' Blocked devices stay blocked.' : ''}</p>`,
+          onClose: () => resolve(c), actions: [{label:'Cancel'},
+            ...(!a.lifetime && AuthService.can('canExtendExpiry') ? [{label:'Extend from current', run: () => { c = 'extend'; }}] : []),
+            ...(AuthService.can('canExtendExpiry') || AuthService.can('canEditNote') ? [{label:'Update', cls:'primary', run: () => { c = 'update'; }}] : []),
+            ...(dups.length < items.length ? [{label:'Add new only', run: () => { c = 'skip'; }}] : [])]});
+      });
+      if (!choice) return;
+      update = choice !== 'skip';
+      if (choice === 'extend') {
+        const dur = hasDur(a.dur) ? cleanDur(a.dur) : cleanDur({d: diffDays(today(), expiry)});
+        items.forEach(i => { const d = have.find(x => x.id === i.id); if (d) Object.assign(i, d.expiry ? extendFrom(d, dur) : {expiry:'', until:''}); });
+      }
+      /* A blank bulk note must not count as a change. */
+      items.forEach(i => { const d = have.find(x => x.id === i.id); if (d && !i.note.trim()) i.note = d.note; });
+    }
+    const res = await perform(() => DataService.save(items, update), r => `Saved: ${r.added.length} added, ${r.updated.length} updated${r.skipped.length ? `, ${r.skipped.length} unchanged` : ''}.`);
+    if (res) { a.id = ''; a.note = ''; a.bulk = ''; a.dur = {}; render(false); }
+  } catch (e) { err(e.message); Toast.show(e.message, 'error'); }
+  finally { btn.disabled = false; refresh(); }
+}
+
+/* Backup, import & settings */
+function snapshot(excludeToken) {
+  AuthService.require('canExportBackup');
+  const db = Store.load(), base = {app:'blacksky', version:1, exported: new Date().toISOString(), usersTxt: DataService.text()};
+  if (!AuthService.isOwner()) return {...base, logs: LogService.visible()};
+  const settings = {...db.settings}; if (excludeToken) delete settings.token;
+  return {...base, users: db.users, logs: db.logs, settings};
+}
+function validSnapshot(d) {
+  if (!d || d.app !== 'blacksky' || !Array.isArray(d.users) || !Array.isArray(d.logs) || typeof d.settings !== 'object' || typeof d.usersTxt !== 'string') return 'This is not a BLACK SKY Owner snapshot.';
+  const ok = u => u && ['id','name','email','salt','hash','role'].every(k => typeof u[k] === 'string' && u[k]) && ['owner','admin'].includes(u.role) && (u.role === 'owner' || (u.perms && typeof u.perms === 'object'));
+  if (!d.users.every(ok) || d.users.filter(u => u.role === 'owner').length !== 1) return 'The snapshot has invalid accounts.';
+  if (!d.logs.every(l => l && typeof l.action === 'string' && Number.isFinite(l.ts))) return 'The snapshot has invalid log entries.';
+  return '';
+}
+function importFlow(firstRun) {
+  const input = document.createElement('input'); input.type = 'file'; input.accept = '.json,application/json';
+  input.onchange = () => guard(async () => {
+    if (!firstRun) AuthService.requireOwner();
+    const file = input.files[0]; if (!file) return;
+    if (file.size > 5e6) throw new Error('File is too large.');
+    let d; try { d = JSON.parse(await file.text()); } catch (e) { throw new Error('That file is not valid JSON.'); }
+    const problem = validSnapshot(d); if (problem) throw new Error(problem);
+    const n = Codec.devices(Codec.parse(d.usersTxt)).length;
+    if (!await Modal.confirm('Review import', `${d.users.length} account(s), ${d.logs.length} log entries, ${n} device(s), token ${d.settings.token ? 'INCLUDED' : 'not included'}. This replaces the accounts, log, settings and Local Mode devices in this browser. Nothing is pushed to GitHub. You will sign in again.`, 'Import', true)) return;
+    Store.update(db => {
+      const s = {...db.settings};
+      Object.keys(s).forEach(k => { if (['string','number'].includes(typeof d.settings[k])) s[k] = d.settings[k]; });
+      Object.assign(db, {users: d.users, logs: d.logs, settings: s, localText: d.usersTxt, cache: null, backup: null});
+    });
+    AuthService.previewId = null; AuthService.clearSession(); applyTheme(); render(true); Toast.show('Workspace imported. Sign in to continue.');
+  });
+  input.click();
+}
+const applyTheme = () => { const s = Store.load().settings; document.documentElement.dataset.theme = s.theme; document.title = `${s.title} | Device Access Control`; };
+function ghValues() {
+  const f = $('#ghForm'), s = Store.load().settings, v = k => f.elements[k].value.trim();
+  const out = {owner: v('owner'), repo: v('repo'), branch: v('branch'), path: v('path').replace(/^\/+/, ''), token: v('token') || s.token};
+  if (!out.owner || !out.repo || !out.branch || !out.path) throw new Error('Fill in owner, repository, branch and file path.');
+  return out;
+}
+
+const ACTIONS = {
+  logout: () => { AuthService.logout(); Modal.closeAll(); S.view = 'overview'; history.replaceState(null,'',location.pathname); renderAuth(); },
+  password: passwordModal,
+  collapse: () => { const m = $('#shell').classList.toggle('mini'); try { localStorage.setItem('blacksky_mini', m ? '1' : '0'); } catch (e) {} },
+  palette: () => openPalette(),
+  sync: () => syncNow(false),
+  'exit-preview': () => { AuthService.previewId = null; go('team'); },
+  'my-perms': () => Modal.open({title:'Your Permissions', body: Object.entries(PERMS).map(([k,[l,d]]) => `<div class="flex justify-between gap-3 py-2" style="border-bottom:1px solid var(--line)"><span><b class="small block">${l}</b><span class="muted small">${d}</span></span><span class="pill ${AuthService.can(k) ? 'p-active' : 'p-mute'}">${AuthService.can(k) ? 'Allowed' : 'Off'}</span></div>`).join(''), actions:[{label:'Close'}]}),
+  more: () => Modal.open({title:'More', drawer:true, body: `${['team','backup','settings'].map(navBtn).join('')}<div class="mt-4">${profileCard()}</div>`}),
+  dedupe: () => perform(() => DataService.act(DataService.devices().filter(d => d.copies > 1).map(d => d.id), 'dedupe'), 'Duplicate lines removed.'),
+  paste: async () => {
+    try { S.add.id = (await navigator.clipboard.readText()).toUpperCase().replace(/\s+/g,'').slice(0,40); $('#addId').value = S.add.id; updateAddPreview(); }
+    catch (e) { Toast.show('Clipboard access is blocked. Paste into the field instead.', 'info'); $('#addId').focus(); }
+  },
+  'new-admin': newAdminModal,
+  'log-csv': () => download(`blacksky-log-${today()}.csv`, csv([['Time (Dhaka)','Actor','Role','Action','Target','Detail'], ...logRows().map(l => [fmtTime(l.ts), l.actor, l.role, l.action, l.target, l.detail])]), 'text/csv'),
+  'log-json': () => download(`blacksky-log-${today()}.json`, JSON.stringify(logRows(), null, 2), 'application/json'),
+  'log-clear': async () => { if (await Modal.confirm('Clear activity log?', 'All entries are permanently removed for everyone.', 'Clear log', true)) { LogService.clear(); render(false); Toast.show('Log cleared.'); } },
+  'copy-file': b => { AuthService.require('canExportBackup'); copyText(DataService.text(), b); },
+  'copy-raw': b => copyText(GitHub.rawUrl(Store.load().settings), b),
+  'dl-file': () => { AuthService.require('canExportBackup'); download('users.txt', DataService.text()); LogService.add('Exported','users.txt',''); },
+  'dl-csv': () => { AuthService.require('canExportBackup'); download(`blacksky-devices-${today()}.csv`, deviceCSV(DataService.devices()), 'text/csv'); LogService.add('Exported','Device CSV',''); },
+  'dl-json': async () => {
+    const exclude = $('#noToken') ? $('#noToken').checked : true;
+    if (!exclude && !await Modal.confirm('Include the token?', 'Anyone with this file can write to your repository.', 'Include token', true)) return;
+    download(`blacksky-snapshot-${today()}.json`, JSON.stringify(snapshot(exclude), null, 2), 'application/json'); LogService.add('Exported','JSON snapshot', exclude ? 'Token excluded' : 'Token included');
+  },
+  import: () => importFlow(false),
+  'restore-github': () => { if (Store.load().users.length) AuthService.requireOwner(); restoreModal(); },
+  'backup-now': async () => {
+    AuthService.requireOwner();
+    if (!DataService.live() || !Store.load().backup?.key) return Toast.show('Save a GitHub token and sign in again first.', 'info');
+    BackupService.state.error = '';
+    if (BackupService.state.conflict) return;
+    Store.update(db => { db.backup.hash = ''; });
+    if (await BackupService.run()) Toast.show('Backup saved to GitHub.');
+  },
+  'backup-overwrite': async () => {
+    AuthService.requireOwner();
+    if (!await Modal.confirm('Overwrite backup?', 'The backup on GitHub will be replaced by the data in this browser.', 'Overwrite', true)) return;
+    if (await BackupService.run(true)) Toast.show('Backup saved to GitHub.');
+  },
+  'custom-extend': () => customExtend([...S.dev.sel]),
+  'import-workspace': () => importFlow(true),
+  'gh-test': async b => {
+    AuthService.require('canManageSettings');
+    const cfg = ghValues(); if (!cfg.token) throw new Error('Enter a token to test.');
+    b.disabled = true;
+    try { const r = await GitHub.read(cfg); Toast.show(`Read OK: ${Codec.devices(Codec.parse(r.text)).length} devices. Write access is confirmed on your first save.`); }
+    finally { b.disabled = false; }
+  },
+  'gh-remove': async () => {
+    AuthService.require('canManageSettings');
+    if (!await Modal.confirm('Remove token?', 'This browser switches to Local Mode. GitHub is not changed.', 'Remove', true)) return;
+    Store.update(db => { db.settings.token = ''; db.cache = null; }); DataService.sync = {state:'idle', error:'', busy:false};
+    LogService.add('Settings changed', 'GitHub', 'Token removed'); render(false); Toast.show('Token removed.');
+  },
+  'reset-demo': async () => {
+    AuthService.requireOwner();
+    if (!await Modal.confirm('Reset demo data?', 'Restores the Local Mode sample devices and clears the activity log. Accounts, settings and your GitHub file stay as they are.', 'Reset', true)) return;
+    Store.update(db => { db.localText = sampleText(); db.logs = []; }); LogService.add('Demo data reset', 'Local Mode', ''); render(false); Toast.show('Demo data restored.');
+  }
+};
+
+/* ---------- Command palette ---------- */
+function openPalette() {
+  if (!AuthService.current() || Modal.stack.length) return;
+  const cmds = [
+    ...Object.keys(VIEWS).filter(allowed).map(v => ['Go to ' + VIEWS[v][0], VIEWS[v][2], () => go(v)]),
+    ...(DataService.live() ? [['Sync with GitHub','refresh-cw', () => syncNow(false)]] : []),
+    ...(AuthService.isOwner() ? [['Create Admin','user-plus', () => { go('team'); newAdminModal(); }]] : []),
+    ['Change Password','lock-keyhole', passwordModal], ['Sign Out','log-out', ACTIONS.logout]];
+  let list = [], sel = 0;
+  const m = Modal.open({title:'Command Palette', body:`<input class="in mb-2" id="palQ" placeholder="Type a command or a Device ID" autocomplete="off" aria-label="Command"><div id="palList" style="max-height:320px;overflow:auto"></div>`});
+  const run = i => { const c = list[i]; if (c) { m.close(); c[2](); } };
+  const draw = () => {
+    const q = $('#palQ', m.el).value.trim().toLowerCase();
+    list = cmds.filter(c => c[0].toLowerCase().includes(q));
+    if (q) list.push(...DataService.devices().filter(d => `${d.id} ${d.note}`.toLowerCase().includes(q)).slice(0,6).map(d => [`${d.id}  ${d.note}`, 'smartphone', () => { S.dev.q = d.id; S.dev.filter = 'all'; go('devices'); }]));
+    sel = Math.max(0, Math.min(sel, list.length-1));
+    $('#palList', m.el).innerHTML = list.map((c,i) => `<button type="button" class="nav ${i === sel ? 'on' : ''}" data-cmd="${i}">${icon(c[1])}${esc(c[0])}</button>`).join('') || '<div class="muted small p-3">No matches.</div>';
+    icons(); $('.nav.on', m.el)?.scrollIntoView({block:'nearest'});
+  };
+  m.el.addEventListener('input', () => { sel = 0; draw(); });
+  m.el.addEventListener('click', e => { const b = e.target.closest('[data-cmd]'); if (b) run(+b.dataset.cmd); });
+  m.el.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % (list.length || 1); draw(); }
+    if (e.key === 'Enter') { e.preventDefault(); run(sel); }
+  });
+  draw();
+}
+
+/* ---------- Global events ---------- */
+function updateAddPreview() {
+  if ($('#preview')) $('#preview').innerHTML = previewHTML();
+  if ($('#idCheck')) $('#idCheck').innerHTML = idCheck();
+  if ($('#bulkSum')) $('#bulkSum').innerHTML = bulkSummary();
+  if ($('#pills')) $('#pills').innerHTML = expiryPills();
+  icons();
+}
+const updateDevices = () => { $('#devList').innerHTML = deviceList(); $('#bulkBar').innerHTML = bulkBar(); icons(); };
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t || t.disabled) return;
+  if (t.dataset.eye) { const i = document.getElementById(t.dataset.eye), show = i.type === 'password'; i.type = show ? 'text' : 'password'; t.setAttribute('aria-label', show ? 'Hide password' : 'Show password'); t.innerHTML = icon(show ? 'eye-off' : 'eye'); return icons(); }
+  if (t.dataset.act === 'import-workspace') return importFlow(true);
+  if (t.dataset.act === 'restore-github') return restoreModal();
+  if (!t.closest('#app, #modals')) return;
+  if (!AuthService.current()) { if ($('#shell')) { Modal.closeAll(); renderAuth(); } return; }
+  const d = t.dataset;
+  if (d.go) return go(d.go);
+  if (d.act) { if (t.closest('.drawer')) Modal.closeAll(); return guard(async () => ACTIONS[d.act](t)); }
+  if (d.kpi) { if (d.kpi === 'team') return go('team'); S.dev.filter = d.kpi; S.dev.q = ''; return go('devices'); }
+  if (d.dev) return deviceAction(d.dev, d.id, t);
+  if (d.bulk) return bulkAction(d.bulk);
+  if (d.admin) return adminAction(d.admin, d.id, t);
+  if (d.tab) { S.add.tab = d.tab; return render(false); }
+  if (d.preset) {
+    S.add.lifetime = d.preset === 'life' && AuthService.can('canSetLifetime');
+    if (d.preset !== 'life') S.add.expiry = addDays(today(), +d.preset);
+    S.add.dur = {}; $$('[data-dur]').forEach(i => i.value = '');
+    $('#addForm input[type=date]').value = S.add.lifetime ? '' : S.add.expiry; return updateAddPreview();
+  }
+  if (d.filter) { S.dev.filter = d.filter; S.dev.sel.clear(); return render(false); }
+  if (d.mode) { S.dev.mode = d.mode; return render(false); }
+  if (d.themeSet) return guard(async () => { AuthService.require('canManageSettings'); Store.update(db => { db.settings.theme = d.themeSet; }); applyTheme(); LogService.add('Settings changed','Theme', d.themeSet); $$('[data-theme-set]').forEach(b => b.classList.toggle('on', b === t)); });
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.dataset.dur) {
+    S.add.dur[t.dataset.dur] = t.value; S.add.lifetime = false;
+    $('#addForm input[type=date]').value = hasDur(S.add.dur) ? '' : S.add.expiry; return updateAddPreview();
+  }
+  if (t.dataset.bind) {
+    const k = t.dataset.bind;
+    if (k === 'id') { t.value = t.value.toUpperCase().replace(/\s+/g,''); }
+    S.add[k] = t.value; if (k === 'expiry') { S.add.lifetime = false; S.add.dur = {}; $$('[data-dur]').forEach(i => i.value = ''); }
+    return updateAddPreview();
+  }
+  if (t.id === 'devSearch') { S.dev.q = t.value; S.dev.sel.clear(); return updateDevices(); }
+  if (t.id === 'logSearch') { S.log.q = t.value; $('#logList').innerHTML = logList(); }
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.sel !== undefined || t.dataset.selall !== undefined) {
+    const ids = t.dataset.sel !== undefined ? [t.dataset.sel] : filtered().map(r => r.d.id);
+    ids.forEach(i => t.checked ? S.dev.sel.add(i) : S.dev.sel.delete(i)); return updateDevices();
+  }
+  if (t.id === 'devSort') { S.dev.sort = t.value; return updateDevices(); }
+  if (t.id === 'logActor' || t.id === 'logAction') { S.log[t.id === 'logActor' ? 'actor' : 'action'] = t.value; $('#logList').innerHTML = logList(); icons(); }
+  if (t.id === 'autoLock') guard(async () => { AuthService.requireOwner(); Store.update(db => { db.settings.autoLock = +t.value; }); LogService.add('Settings changed','Auto-lock', t.value + ' min'); Toast.show('Auto-lock updated.'); });
+});
+document.addEventListener('submit', e => {
+  const id = e.target.id;
+  if (id === 'addForm') { e.preventDefault(); return guard(submitAdd); }
+  if (id === 'ghForm') { e.preventDefault(); return guard(async () => {
+    AuthService.require('canManageSettings');
+    const cfg = ghValues();
+    Store.update(db => { Object.assign(db.settings, cfg); });
+    DataService.sync = {state:'idle', error:'', busy:false};
+    LogService.add('Settings changed', 'GitHub', `${cfg.owner}/${cfg.repo}:${cfg.path}`);
+    e.target.elements.token.value = ''; document.activeElement.blur();
+    Toast.show('GitHub settings saved.'); render(false); await syncNow(false);
+  }); }
+  if (id === 'brandForm') { e.preventDefault(); guard(async () => {
+    AuthService.require('canManageSettings');
+    const title = e.target.elements.title.value.trim() || 'BLACK SKY', subtitle = e.target.elements.subtitle.value.trim();
+    Store.update(db => { Object.assign(db.settings, {title, subtitle}); }); applyTheme(); LogService.add('Settings changed','Branding', title); document.activeElement.blur(); render(true); Toast.show('Branding saved.');
+  }); }
+});
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return openPalette(); }
+  const top = Modal.stack[Modal.stack.length-1];
+  if (!top) return;
+  if (e.key === 'Escape' && !top.locked) return top.close();
+  if (e.key === 'Tab') {
+    const f = $$('button,input,select,textarea', top.el).filter(x => !x.disabled && x.offsetParent);
+    const first = f[0], last = f[f.length-1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (document.activeElement === last || !top.el.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+  }
+});
+
+/* ---------- Clock, auto-lock, cross-tab ---------- */
+function tick() {
+  const c = $('#clock');
+  if (c) c.textContent = new Intl.DateTimeFormat('en-GB', {timeZone: APP_CONFIG.TIMEZONE, hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false}).format(new Date()) + ' Dhaka';
+}
+let lastActive = Date.now(), lockModal = null;
+function lockScreen() {
+  if (lockModal) return;
+  Modal.closeAll(); AuthService.setLocked(true); $('#app').style.filter = 'blur(14px)'; $('#app').inert = true;
+  const unlock = () => { lockModal = null; $('#app').style.filter = ''; $('#app').inert = false; };
+  lockModal = Modal.open({title:'Session locked', locked:true, body: `<p class="muted mb-3">Enter your password to continue as ${esc(AuthService.real().email)}.</p>` + pwField('Password','unlock','current-password'),
+    actions:[{label:'Sign Out', run: () => { unlock(); ACTIONS.logout(); return false; }}, {label:'Unlock', cls:'primary', submit:true, run: async el => {
+      if (!await AuthService.verify(AuthService.real(), $('#f-unlock', el).value)) throw new Error('Incorrect password.');
+      AuthService.setLocked(false); lastActive = Date.now(); unlock();
+    }}]});
+}
+['pointerdown','keydown','scroll','touchstart'].forEach(ev => addEventListener(ev, () => { lastActive = Date.now(); }, {passive:true}));
+setInterval(() => {
+  tick();
+  if (!$('#shell')) return;
+  if (!AuthService.real()) { lockModal = null; $('#app').style.filter = ''; $('#app').inert = false; Modal.closeAll(); renderAuth(); return Toast.show('Your session ended. Please sign in again.', 'info'); }
+  if (!lockModal && Date.now() % 15000 < 1000) { DataService.sweep(); BackupService.run(); }
+  const mins = +Store.load().settings.autoLock;
+  if (mins && Date.now() - lastActive > mins * 6e4) lockScreen();
+}, 1000);
+addEventListener('storage', e => { if (e.key === DB_KEY && $('#shell') && AuthService.current() && !Modal.stack.length) { applyTheme(); refresh(); } });
+addEventListener('online', () => syncNow(true));
+addEventListener('hashchange', () => { const v = location.hash.slice(1); if ($('#shell') && VIEWS[v] && v !== S.view) go(v); });
+
+function enterApp() {
+  const v = location.hash.slice(1);
+  S.view = VIEWS[v] && allowed(v) ? v : 'overview';
+  lastActive = Date.now(); render(true);
+  if (AuthService.session()?.locked) lockScreen(); else syncNow(true).then(() => { BackupService.run(); DataService.sweep(); });
+  if (!Store.load().settings.token && Store.load().backup?.sha && !AuthService.session()?.locked) tokenModal();
+}
+applyTheme();
+if (AuthService.real()) enterApp(); else renderAuth();
+icons();
+</script>
+</body>
+</html>
