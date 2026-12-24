@@ -124,6 +124,8 @@ const APP_CONFIG = {
   GITHUB_REPO: "NEXO-APP",
   GITHUB_BRANCH: "main",
   GITHUB_FILE_PATH: "users.txt",
+  BACKUP_PATH: "blacksky-backup.enc.json", // Encrypted restore file
+  BACKUP_REPO: "", // Optional: a separate (private) repo name for the backup. Empty = same repo
   TIMEZONE: "Asia/Dhaka"
 };
 /* SECURITY NOTE: this is a static page. Passwords and permissions gate the
@@ -146,6 +148,33 @@ const addDays = (s, n) => new Date(toUTC(s) + n * 864e5).toISOString().slice(0,1
 const diffDays = (a, b) => Math.round((toUTC(b) - toUTC(a)) / 864e5);
 const validDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(toUTC(s)).toISOString().slice(0,10) === s;
 const fmtTime = ts => new Intl.DateTimeFormat('en-GB', {timeZone: APP_CONFIG.TIMEZONE, day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false}).format(new Date(ts));
+
+/* Wall-clock time in APP_CONFIG.TIMEZONE as "YYYY-MM-DDTHH:mm" */
+const nowWall = () => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {timeZone: APP_CONFIG.TIMEZONE, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'}).formatToParts(new Date()).map(x => [x.type, x.value])); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
+const wallMs = w => Date.parse(w + ':00Z');
+const UNITS = [['mo','Months'],['d','Days'],['h','Hours'],['mi','Minutes']];
+const cleanDur = o => Object.fromEntries(UNITS.map(([k]) => [k, Math.min(100000, Math.max(0, Math.floor(+(o && o[k]) || 0)))]));
+const hasDur = o => !!o && UNITS.some(([k]) => +o[k] > 0);
+const durText = o => UNITS.filter(([k]) => +o[k] > 0).map(([k]) => o[k] + k.replace('mi','min')).join(' ');
+/* base = current expiry to add to, or null to count from now. Hours/minutes produce an exact "until". */
+function addDuration(base, dur) {
+  const o = cleanDur(dur), [date, time] = (base || nowWall()).split('T');
+  let [y, m, d] = date.split('-').map(Number);
+  const months = m - 1 + o.mo; y += Math.floor(months / 12); m = months % 12 + 1;
+  d = Math.min(d, new Date(Date.UTC(y, m, 0)).getUTCDate());
+  const day = addDays(new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0,10), o.d);
+  if (!time && !o.h && !o.mi) return {expiry: day, until: ''};
+  const until = new Date(wallMs(day + 'T' + (time || nowWall().slice(11))) + (o.h * 60 + o.mi) * 6e4).toISOString().slice(0,16);
+  return {expiry: until.slice(0,10), until};
+}
+/* The base to extend from: the current expiry while still valid, otherwise now. */
+function extendFrom(d, dur) {
+  if (d.until) return addDuration(d.until > nowWall() ? d.until : null, dur);
+  const live = validDate(d.expiry) && d.expiry > today();
+  if (dur.h || dur.mi) return addDuration(live || d.expiry === today() ? d.expiry + 'T23:59' : null, dur);
+  return addDuration(live ? d.expiry : today(), dur);
+}
+const showExpiry = d => d.until ? d.until.replace('T',' ') : d.expiry;
 
 /* ---------- Persistent store ---------- */
 const DB_KEY = 'blacksky_db_v1', SESSION_KEY = 'blacksky_session_v1';
@@ -223,6 +252,7 @@ const AuthService = {
     const user = {id: uid(), role: 'owner', name, email: email.toLowerCase(), status: 'active', created: Date.now(), ...cred};
     Store.update(db => db.users.push(user));
     this.writeSession({userId: user.id, stamp: user.hash, exp: Date.now() + 12*36e5}, false);
+    await BackupService.enable(password);
     LogService.add('Owner setup', email, 'Workspace created');
   },
   async verify(user, password) { return !!user && await hashPassword(password, user.salt) === user.hash; },
@@ -233,6 +263,7 @@ const AuthService = {
     if (u.expires && u.expires < today()) throw new Error('This admin account has expired. Contact the Owner.');
     this.previewId = null;
     this.writeSession({userId: u.id, stamp: u.hash, exp: Date.now() + (remember ? 30*24 : 12) * 36e5}, remember);
+    if (u.role === 'owner' && !Store.load().backup?.key) await BackupService.enable(password);
     LogService.add('Sign in', u.email, 'Successful sign in');
   },
   logout() { if (this.real()) LogService.add('Sign out', this.real().email, ''); this.previewId = null; this.clearSession(); },
@@ -243,6 +274,7 @@ const AuthService = {
     const cred = await makeCredential(next), s = this.session();
     Store.update(db => Object.assign(db.users.find(u => u.id === me.id), cred));
     this.writeSession({...s, stamp: cred.hash}, s.remember);
+    if (me.role === 'owner') await BackupService.enable(next);
     LogService.add('Password changed', me.email, '');
   }
 };
@@ -264,22 +296,29 @@ const LogService = {
    Blocked:  # DISABLED ID|YYYY-MM-DD # Note  (never "|BANNED") */
 const DISABLED_RE = /^#\s*DISABLED\s+([A-Za-z0-9_-]{4,40})(?:\|([^\s#]+))?(?:\s*#\s*(.*))?$/i;
 const ID_RE = /^(DEV|NEXO|NXO)-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+const UNTIL_RE = /\s*@until=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/, AUTO_RE = /\s*@auto\b/;
 const Codec = {
+  tags(d) {
+    const m = d.note.match(UNTIL_RE), auto = AUTO_RE.test(d.note);
+    /* If someone changes the date by hand, the old time tag no longer applies. */
+    return {...d, note: d.note.replace(UNTIL_RE,'').replace(AUTO_RE,'').trim(), until: m && m[1].slice(0,10) === d.expiry ? m[1] : '', auto};
+  },
   parse(text) {
     const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
     if (lines[lines.length-1] === '') lines.pop();
     return lines.map(raw => {
       const line = raw.trim(), m = line.match(DISABLED_RE);
-      if (m) return {type:'device', raw, id:m[1].toUpperCase(), expiry:(m[2]||'').trim(), note:(m[3]||'').trim(), blocked:true};
+      if (m) return this.tags({type:'device', raw, id:m[1].toUpperCase(), expiry:(m[2]||'').trim(), note:(m[3]||'').trim(), blocked:true});
       if (!line || line.startsWith('#')) return {type:'other', raw};
       const h = line.indexOf('#'), body = (h < 0 ? line : line.slice(0,h)).trim(), p = body.split('|');
       const id = (p[0]||'').trim().toUpperCase();
       if (!id) return {type:'other', raw};
-      return {type:'device', raw, id, expiry:(p[1]||'').trim(), note: h < 0 ? '' : line.slice(h+1).trim(), blocked:false};
+      return this.tags({type:'device', raw, id, expiry:(p[1]||'').trim(), note: h < 0 ? '' : line.slice(h+1).trim(), blocked:false});
     });
   },
   line(d) {
-    const body = d.id + (d.expiry ? '|' + d.expiry : '') + (d.note ? ' # ' + d.note : '');
+    const note = [d.note, d.until && '@until=' + d.until, d.blocked && d.auto && '@auto'].filter(Boolean).join(' ');
+    const body = d.id + (d.expiry ? '|' + d.expiry : '') + (note ? ' # ' + note : '');
     return d.blocked ? '# DISABLED ' + body : body;
   },
   stringify(lines) { return lines.map(l => l.type === 'device' && l.raw === null ? this.line(l) : l.raw).join('\n') + '\n'; },
@@ -295,6 +334,15 @@ const Codec = {
 };
 /* Invalid dates are unlocked forever by the client app, so they are flagged. */
 function statusOf(d) {
+  if (d.until) {
+    const mins = Math.ceil((wallMs(d.until) - wallMs(nowWall())) / 6e4);
+    if (mins <= 0) return {key:'expired', label:'Expired', left:-1};
+    if (!d.blocked) {
+      const dd = Math.floor(mins / 1440), h = Math.floor(mins % 1440 / 60), m = mins % 60;
+      const label = (dd ? `${dd}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`) + ' left';
+      return {key: mins <= 10080 ? 'expiring' : 'active', label, left: Math.floor(mins / 1440)};
+    }
+  }
   if (d.blocked) return {key:'blocked', label:'Blocked', left:null};
   if (!d.expiry) return {key:'lifetime', label:'Lifetime', left:null};
   if (!validDate(d.expiry)) return {key:'invalid', label:'Invalid date', left:null};
@@ -389,9 +437,9 @@ const DataService = {
     const u = AuthService.current();
     if (u.role === 'admin') Store.update(db => { const a = db.users.find(x => x.id === u.id); a.added = [...new Set([...(a.added||[]), ...ids])]; });
   },
-  cleanNote(n) { return String(n || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 120); },
+  cleanNote(n) { return String(n || '').replace(/[\r\n]+/g, ' ').replace(/@(until=\S*|auto\b)/g, '').trim().slice(0, 120); },
 
-  /* items: [{id, expiry ('' = lifetime), note}] ; existing IDs are updated only when allowUpdate is true */
+  /* items: [{id, expiry ('' = lifetime), until ('' = end of day), note}] ; existing IDs are updated only when allowUpdate is true */
   async save(items, allowUpdate) {
     const who = AuthService.current();
     const res = await this.mutate(lines => {
@@ -402,20 +450,22 @@ const DataService = {
         const id = it.id.toUpperCase(), note = this.cleanNote(it.note), old = Codec.devices(lines).find(d => d.id === id);
         if (!ID_RE.test(id)) throw this.invalid(`Invalid Device ID: ${id}`);
         if (it.expiry && (!validDate(it.expiry) || it.expiry < today())) throw this.invalid('Expiry must be today or a future date.');
+        const until = it.until || '';
+        if (until && until <= nowWall()) throw this.invalid('Expiry time must be in the future.');
         if (old) {
           if (!allowUpdate) { skipped.push(id); continue; }
           const newNote = note || old.note;
-          if (it.expiry !== old.expiry) { AuthService.require('canExtendExpiry'); if (!it.expiry) AuthService.require('canSetLifetime'); }
+          if (it.expiry !== old.expiry || until !== old.until) { AuthService.require('canExtendExpiry'); if (!it.expiry) AuthService.require('canSetLifetime'); }
           if (newNote !== old.note) AuthService.require('canEditNote');
-          if (it.expiry === old.expiry && newNote === old.note) { skipped.push(id); continue; }
-          lines = this.replace(lines, id, {...old, expiry: it.expiry, note: newNote});
+          if (it.expiry === old.expiry && until === old.until && newNote === old.note) { skipped.push(id); continue; }
+          lines = this.replace(lines, id, {...old, expiry: it.expiry, until, note: newNote, blocked: old.auto ? false : old.blocked, auto: false});
           updated.push(id);
         } else {
           AuthService.require('canAddUser');
           if (!it.expiry) AuthService.require('canSetLifetime');
           if (quota && used >= quota.max) throw this.invalid(`Quota reached: your device limit is ${quota.max}.`);
           used++;
-          lines = [...lines, {type:'device', raw:null, id, expiry: it.expiry, note, blocked:false}];
+          lines = [...lines, {type:'device', raw:null, id, expiry: it.expiry, until, note, blocked:false}];
           added.push(id);
         }
       }
@@ -423,8 +473,8 @@ const DataService = {
       return {lines, result:{added, updated, skipped}};
     }, `save ${items.length === 1 ? items[0].id : items.length + ' devices'} by ${who.role}`);
     this.trackAdded(res.added);
-    res.added.forEach(id => LogService.add('Device approved', id, items.find(i => i.id === id).expiry || 'Lifetime'));
-    res.updated.forEach(id => LogService.add('Device updated', id, items.find(i => i.id === id).expiry || 'Lifetime'));
+    res.added.forEach(id => LogService.add('Device approved', id, showExpiry(items.find(i => i.id === id)) || 'Lifetime'));
+    res.updated.forEach(id => LogService.add('Device updated', id, showExpiry(items.find(i => i.id === id)) || 'Lifetime'));
     return res;
   },
   /* Replaces the first line for an ID and drops duplicates, which would otherwise keep a device unlocked. */
@@ -433,7 +483,7 @@ const DataService = {
     return lines.flatMap(l => {
       if (l.type !== 'device' || l.id !== id) return [l];
       if (done || !next) return [];
-      done = true; return [{type:'device', raw:null, id, expiry:next.expiry, note:next.note, blocked:next.blocked}];
+      done = true; return [{type:'device', raw:null, id, expiry:next.expiry, until:next.until, note:next.note, blocked:next.blocked, auto:next.auto}];
     });
   },
   async act(ids, kind, arg) {
@@ -446,31 +496,129 @@ const DataService = {
         let next = {...d};
         if (kind === 'extend') {
           if (!d.expiry) continue;
-          next.expiry = addDays(validDate(d.expiry) && d.expiry > today() ? d.expiry : today(), arg);
-        } else if (kind === 'block') { if (d.blocked) continue; next.blocked = true; }
-        else if (kind === 'unblock') { if (!d.blocked) continue; next.blocked = false; }
+          Object.assign(next, extendFrom(d, arg));
+          if (d.auto) { next.blocked = false; next.auto = false; }
+        } else if (kind === 'block') { if (d.blocked && !d.auto) continue; next.blocked = true; next.auto = false; }
+        else if (kind === 'unblock') {
+          if (!d.blocked) continue;
+          if (d.until && d.until <= nowWall()) throw this.invalid('Time is over. Extend it first.');
+          next.blocked = false; next.auto = false;
+        }
         else if (kind === 'delete') next = null;
         else if (kind === 'edit') {
           const note = this.cleanNote(arg.note);
           if (note !== d.note) AuthService.require('canEditNote');
-          if (arg.expiry !== d.expiry) {
+          if (arg.expiry !== d.expiry || arg.until !== d.until) {
             AuthService.require('canExtendExpiry');
             if (!arg.expiry) AuthService.require('canSetLifetime');
             else if (!validDate(arg.expiry)) throw this.invalid('Enter a valid expiry date.');
           }
-          if (note === d.note && arg.expiry === d.expiry) continue;
-          next.note = note; next.expiry = arg.expiry;
+          if (note === d.note && arg.expiry === d.expiry && arg.until === d.until) continue;
+          next.note = note; next.expiry = arg.expiry; next.until = arg.until;
+          if (d.auto && (!arg.until || arg.until > nowWall())) { next.blocked = false; next.auto = false; }
         }
-        lines = this.replace(lines, id, next); done.push({id, expiry: next ? next.expiry : ''});
+        lines = this.replace(lines, id, next); done.push({id, expiry: next ? showExpiry(next) : ''});
       }
       if (!done.length) throw this.invalid('No changes to apply.');
       return {lines, result: done};
-    }, `${kind}${kind === 'extend' ? ' +' + arg + 'd' : ''} ${ids.length === 1 ? ids[0] : ids.length + ' devices'}`);
-    const names = {extend:`Extended +${arg}d`, edit:'Device updated', block:'Device blocked', unblock:'Device unblocked', delete:'Device deleted', dedupe:'Duplicates cleaned'};
+    }, `${kind}${kind === 'extend' ? ' +' + durText(arg) : ''} ${ids.length === 1 ? ids[0] : ids.length + ' devices'}`);
+    const names = {extend:`Extended +${kind === 'extend' ? durText(arg) : ''}`, edit:'Device updated', block:'Device blocked', unblock:'Device unblocked', delete:'Device deleted', dedupe:'Duplicates cleaned'};
     changed.forEach(c => LogService.add(names[kind], c.id, c.expiry));
     return changed.length;
+  },
+  /* Disables devices whose exact time is over, so the client app (which only reads the date) locks them too. */
+  sweeping: false, sweepAfter: 0,
+  async sweep() {
+    const over = d => d.until && !d.blocked && d.until <= nowWall();
+    if (this.sweeping || Date.now() < this.sweepAfter || !this.devices().some(over)) return;
+    this.sweeping = true;
+    try {
+      const ids = await this.mutate(lines => {
+        const found = Codec.devices(lines).filter(over);
+        if (!found.length) throw this.invalid('Already handled.');
+        found.forEach(d => { lines = this.replace(lines, d.id, {...d, blocked:true, auto:true}); });
+        return {lines, result: found.map(d => d.id)};
+      }, 'auto-disable expired time');
+      ids.forEach(id => LogService.add('Time expired', id, 'Auto-disabled'));
+      refresh();
+    } catch (e) { this.sweepAfter = Date.now() + 60000; }
+    finally { this.sweeping = false; }
   }
 };
+
+/* ---------- Encrypted auto backup & restore ---------- */
+const toB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i+32768)); return btoa(s); };
+const fromB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const BackupService = {
+  state: {busy:false, error:'', conflict:false},
+  config(token) {
+    const s = Store.load().settings;
+    return {...s, token: token || s.token, repo: APP_CONFIG.BACKUP_REPO || s.repo, path: APP_CONFIG.BACKUP_PATH};
+  },
+  async derive(password, salt) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    return toB64(new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt: fromB64(salt), iterations: 600000}, base, 256)));
+  },
+  aes(key, use) { return crypto.subtle.importKey('raw', fromB64(key), 'AES-GCM', false, [use]); },
+  /* Called with the Owner password at setup, sign in and password change. */
+  async enable(password) {
+    const salt = toB64(crypto.getRandomValues(new Uint8Array(16))), key = await this.derive(password, salt);
+    Store.update(db => { db.backup = {...db.backup, salt, key, hash:''}; });
+  },
+  payload() {
+    const db = Store.load(), settings = {...db.settings}; delete settings.token;
+    return {app:'blacksky', version:1, users: db.users, logs: db.logs, settings, usersTxt: DataService.text()};
+  },
+  async remote(cfg) {
+    try { return await GitHub.read(cfg); } catch (e) { if (e.status === 404) return null; throw e; }
+  },
+  async run(force) {
+    const b = Store.load().backup, cfg = this.config();
+    if (this.state.busy || !cfg.token || !b?.key || (this.state.conflict && !force)) return false;
+    const json = JSON.stringify(this.payload());
+    const hash = await hashPassword(json, b.salt + cfg.repo);
+    if (hash === b.hash && !force) return false;
+    this.state.busy = true;
+    try {
+      const old = await this.remote(cfg);
+      /* Never silently overwrite a backup this browser did not write. */
+      if (old && old.sha !== b.sha && !force) { this.state = {busy:false, error:'', conflict:true}; refresh(); return false; }
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, await this.aes(b.key, 'encrypt'), new TextEncoder().encode(json)));
+      const res = await GitHub.write(cfg, JSON.stringify({app:'blacksky-backup', v:1, salt: b.salt, iv: toB64(iv), data: toB64(data)}) + '\n', old?.sha, 'BLACK SKY: auto backup');
+      Store.update(db => { Object.assign(db.backup, {sha: res.content.sha, hash, at: Date.now()}); });
+      const changed = this.state.error || this.state.conflict;
+      this.state = {busy:false, error:'', conflict:false}; if (changed || S.view === 'backup') refresh();
+      return true;
+    } catch (e) { this.state = {busy:false, error:e.message, conflict:false}; refresh(); return false; }
+  },
+  async restore(token, password) {
+    const cfg = this.config(token);
+    const file = await this.remote(cfg);
+    if (!file) throw new Error('No backup file found on GitHub.');
+    const box = JSON.parse(file.text), key = await this.derive(password, box.salt);
+    let d;
+    try { d = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM', iv: fromB64(box.iv)}, await this.aes(key, 'decrypt'), fromB64(box.data)))); }
+    catch (e) { throw new Error('Wrong password. Use the Owner password that made this backup.'); }
+    const problem = validSnapshot(d); if (problem) throw new Error(problem);
+    Store.update(db => {
+      Object.assign(db, {users: d.users, logs: d.logs, localText: d.usersTxt, cache: null, settings: {...db.settings, ...d.settings, token: cfg.token}, backup: {salt: box.salt, key, sha: file.sha, hash:'', at: Date.now()}});
+    });
+    this.state = {busy:false, error:'', conflict:false};
+    AuthService.previewId = null; AuthService.clearSession(); Modal.closeAll(); applyTheme(); renderAuth();
+    Toast.show('Data restored. Sign in to continue.');
+  }
+};
+function restoreModal() {
+  const s = Store.load().settings;
+  Modal.open({title:'Restore from GitHub', body: `<p class="muted small mb-2">Reads ${esc(APP_CONFIG.BACKUP_PATH)} from your repository. This replaces the data in this browser.</p>` +
+      field('GitHub token','rtoken',`type="password" autocomplete="off" placeholder="${s.token ? 'Saved token will be used' : 'github_pat_...'}"`) + pwField('Owner password','rpass','current-password'),
+    actions:[{label:'Cancel'}, {label:'Restore', cls:'primary', submit:true, run: async el => {
+      const token = $('#f-rtoken', el).value.trim() || s.token, pw = $('#f-rpass', el).value;
+      if (!token || !pw) throw new Error('Enter the token and the password.');
+      await BackupService.restore(token, pw);
+    }}]});
+}
 
 /* ---------- Admin accounts (Owner only) ---------- */
 const TeamService = {
@@ -595,6 +743,7 @@ function renderAuth() {
       <div class="err" id="authErr"></div>
       <button class="btn primary w-full" type="submit">${icon('shield-check')}Create Owner account</button>
     </form>
+    <button class="btn w-full mt-2" data-act="restore-github">${icon('cloud-download')}Restore from GitHub</button>
     <button class="btn w-full mt-2" data-act="import-workspace">${icon('upload')}Import a workspace file</button>`
   : `<h1 style="font-size:24px">Sign In</h1><p class="muted mb-4">Owner and Admin access.</p>
     <form id="loginForm" novalidate>
@@ -653,7 +802,7 @@ const VIEWS = {
 const allowed = v => v === 'team' ? AuthService.isOwner() : v === 'backup' ? AuthService.can('canExportBackup') : v === 'settings' ? AuthService.can('canManageSettings') : !!VIEWS[v];
 const S = {
   view: 'overview',
-  add: {tab:'single', id:'', note:'', expiry: addDays(today(),30), lifetime:false, bulk:''},
+  add: {tab:'single', id:'', note:'', expiry: addDays(today(),30), lifetime:false, dur:{}, bulk:''},
   dev: {q:'', sort:'newest', filter:'all', mode:'table', sel:new Set()},
   log: {q:'', actor:'', action:''}
 };
@@ -699,6 +848,13 @@ function renderBanners() {
   const ds = DataService.devices(), dups = ds.filter(d => d.copies > 1), invalid = ds.filter(d => statusOf(d).key === 'invalid');
   if (dups.length) out.push(`<div class="banner">${icon('copy-x')}<span>Duplicate lines for ${esc(dups.map(d => d.id).join(', '))}. Any valid copy keeps a device unlocked.</span>${AuthService.can('canDeleteUser') ? '<button class="btn sm ml-auto" data-act="dedupe">Clean duplicates</button>' : ''}</div>`);
   if (invalid.length) out.push(`<div class="banner">${icon('calendar-x')}<span>Invalid expiry on ${esc(invalid.map(d => d.id).join(', '))}. The app may treat it as Lifetime. Edit or block it.</span></div>`);
+  if (AuthService.isOwner()) {
+    const b = BackupService.state;
+    if (b.conflict) out.push(`<div class="banner">${icon('database-backup')}<span>GitHub already has a backup from another device. Restore it, or overwrite it with this browser's data.</span><button class="btn sm ml-auto" data-act="restore-github">Restore</button><button class="btn sm danger" data-act="backup-overwrite">Overwrite</button></div>`);
+    else if (b.error) out.push(`<div class="banner">${icon('cloud-off')}<span>Auto backup failed: ${esc(b.error)}</span><button class="btn sm ml-auto" data-act="backup-now">Retry</button></div>`);
+    else if (!DataService.live()) out.push(`<div class="banner">${icon('database-backup')}<span>Auto backup is off. Save your GitHub token in Settings to turn it on.</span><button class="btn sm ml-auto" data-go="settings">Settings</button></div>`);
+    else if (!Store.load().backup?.key) out.push(`<div class="banner">${icon('database-backup')}<span>Sign out and sign in once to turn on auto backup.</span></div>`);
+  }
   $('#banners').innerHTML = out.join('');
 }
 function render(animate) {
@@ -761,15 +917,19 @@ Views.overview = () => {
     <div class="card"><h3 class="mb-2">${icon('git-branch')}GitHub Sync health</h3>${healthRows()}</div></div></div>`;
 };
 
+/* What the Add form currently means. A custom duration counts from the moment of saving. */
+const chosen = () => { const a = S.add; return a.lifetime ? {expiry:'', until:''} : hasDur(a.dur) ? addDuration(null, a.dur) : {expiry: a.expiry, until:''}; };
+const durInputs = (values, attr) => `<div class="grid grid-cols-4 gap-2 mb-2">${UNITS.map(([k,l]) => `<label class="small muted">${l}<input class="in mono" type="number" inputmode="numeric" min="0" step="1" placeholder="0" ${attr}="${k}" value="${+values[k] || ''}"></label>`).join('')}</div>`;
+
 function previewHTML() {
-  const a = S.add, id = a.id || 'DEV-XXXX-XXXX', d = {id, expiry: a.lifetime ? '' : a.expiry, note: DataService.cleanNote(a.note), blocked:false};
-  const st = !a.lifetime && !a.expiry ? {key:'mute', label:'Pick a date'} : statusOf(d);
-  return `<div class="mono font-bold" style="font-size:19px;color:var(--accent);word-break:break-all">${esc(id)}</div><div class="my-2">${pill(st)}</div><div class="small muted">${esc(d.note || 'No note')}</div><div class="small muted mt-1">Expires: <span class="mono">${esc(a.lifetime ? 'Never' : a.expiry || 'not set')}</span></div>
-  <label class="lb mt-3">Exact users.txt line</label><pre class="code mono">${!a.lifetime && !a.expiry ? '—' : esc(Codec.line(d))}</pre>`;
+  const a = S.add, id = a.id || 'DEV-XXXX-XXXX', d = {id, ...chosen(), note: DataService.cleanNote(a.note), blocked:false};
+  const st = !a.lifetime && !d.expiry ? {key:'mute', label:'Pick a date'} : statusOf(d);
+  return `<div class="mono font-bold" style="font-size:19px;color:var(--accent);word-break:break-all">${esc(id)}</div><div class="my-2">${pill(st)}</div><div class="small muted">${esc(d.note || 'No note')}</div><div class="small muted mt-1">Expires: <span class="mono">${esc(a.lifetime ? 'Never' : showExpiry(d) || 'not set')}</span></div>
+  <label class="lb mt-3">Exact users.txt line</label><pre class="code mono">${!a.lifetime && !d.expiry ? '—' : esc(Codec.line(d))}</pre>`;
 }
 function expiryPills() {
   const a = S.add, t = today();
-  return PRESETS.map(([l,n]) => `<button type="button" class="chip ${!a.lifetime && a.expiry === addDays(t,n) ? 'on' : ''}" data-preset="${n}">${l}</button>`).join('') +
+  return PRESETS.map(([l,n]) => `<button type="button" class="chip ${!a.lifetime && !hasDur(a.dur) && a.expiry === addDays(t,n) ? 'on' : ''}" data-preset="${n}">${l}</button>`).join('') +
     `<button type="button" class="chip ${a.lifetime ? 'on' : ''}" data-preset="life" ${AuthService.can('canSetLifetime') ? '' : 'disabled title="Requires the Set lifetime permission"'}>${icon('infinity')}Lifetime</button>`;
 }
 function idCheck() {
@@ -796,7 +956,8 @@ Views.add = () => {
     : `<label class="lb" for="addBulk">One device per line: ID, then an optional name</label><textarea id="addBulk" class="in mono" data-bind="bulk" placeholder="DEV-A1B2-C3D4 First user&#10;NEXO-1234-5678, Second user" spellcheck="false">${esc(a.bulk)}</textarea><div class="small mt-1 mb-3" id="bulkSum">${bulkSummary()}</div>`}
     <label class="lb" for="addNote">${a.tab === 'bulk' ? 'Default note' : 'Note'} (public in your repo: no phone numbers or passwords)</label><input id="addNote" class="in mb-3" data-bind="note" value="${esc(a.note)}" placeholder="Customer name" maxlength="120">
     <label class="lb">Access duration</label><div class="flex flex-wrap gap-2 mb-2" id="pills">${expiryPills()}</div>
-    <input type="date" class="in mono" data-bind="expiry" value="${a.lifetime ? '' : esc(a.expiry)}" min="${today()}" aria-label="Expiry date">
+    <label class="lb">Custom duration (counted from now)</label>${durInputs(a.dur, 'data-dur')}
+    <label class="lb">Or pick an end date</label><input type="date" class="in mono" data-bind="expiry" value="${a.lifetime || hasDur(a.dur) ? '' : esc(a.expiry)}" min="${today()}" aria-label="Expiry date">
     <div class="err" id="addErr"></div><button class="btn primary w-full" type="submit">${icon('cloud-upload')}${DataService.live() ? 'Approve &amp; Save to GitHub' : 'Approve &amp; Save (Local Mode)'}</button></form>
     <div class="card lg:sticky" style="top:90px"><h3 class="mb-3">${icon('eye')}Live preview</h3><div id="preview">${previewHTML()}</div></div></div>`;
 };
@@ -805,27 +966,27 @@ function filtered() {
   const f = S.dev.filter, q = S.dev.q.trim().toLowerCase();
   let ds = DataService.devices().map((d,i) => ({d, i, s: statusOf(d)}));
   ds = ds.filter(({d,s}) => (f === 'all' || s.key === f || (f === 'active' && s.key === 'expiring')) && (!q || `${d.id} ${d.note} ${d.expiry}`.toLowerCase().includes(q)));
-  const rank = x => x.d.expiry || '9999-99-99';
+  const rank = x => x.d.until || (x.d.expiry ? x.d.expiry + 'T23:59' : '9999-99-99');
   return ds.sort({newest:(a,b) => b.i - a.i, oldest:(a,b) => a.i - b.i, soon:(a,b) => rank(a).localeCompare(rank(b)), late:(a,b) => rank(b).localeCompare(rank(a)), id:(a,b) => a.d.id.localeCompare(b.d.id), note:(a,b) => a.d.note.localeCompare(b.d.note)}[S.dev.sort]);
 }
 function rowActions(d) {
   const i = esc(d.id), b = (act, label, ic, ok, cls = '', title = label) => `<button class="btn sm ${cls} ${ic ? 'icon' : ''}" data-dev="${act}" data-id="${i}" title="${title}" aria-label="${title}" ${ok ? '' : 'disabled'}>${ic ? icon(ic) : label}</button>`;
   const ext = AuthService.can('canExtendExpiry') && !!d.expiry, why = d.expiry ? '' : ' (lifetime never expires)';
-  return `<div class="flex flex-wrap gap-1">${b('copy','Copy ID','copy',true)}${b('7','+7D',null,ext,'','Add 7 days'+why)}${b('30','+30D',null,ext,'','Add 30 days'+why)}${b('edit','Edit','pencil', AuthService.can('canEditNote') || AuthService.can('canExtendExpiry'))}${b(d.blocked ? 'unblock' : 'block', d.blocked ? 'Unblock' : 'Block', d.blocked ? 'lock-open' : 'ban', AuthService.can('canToggleBlock'))}${b('delete','Delete','trash-2', AuthService.can('canDeleteUser'), 'danger')}</div>`;
+  return `<div class="flex flex-wrap gap-1">${b('copy','Copy ID','copy',true)}${b('7','+7D',null,ext,'','Add 7 days'+why)}${b('30','+30D',null,ext,'','Add 30 days'+why)}${b('custom','+Time',null,ext,'','Add custom time'+why)}${b('edit','Edit','pencil', AuthService.can('canEditNote') || AuthService.can('canExtendExpiry'))}${b(d.blocked ? 'unblock' : 'block', d.blocked ? 'Unblock' : 'Block', d.blocked ? 'lock-open' : 'ban', AuthService.can('canToggleBlock'))}${b('delete','Delete','trash-2', AuthService.can('canDeleteUser'), 'danger')}</div>`;
 }
 function deviceList() {
   const rows = filtered(), sel = S.dev.sel;
   if (!rows.length) return `<div class="card">${empty('search-x','No devices found', DataService.devices().length ? 'Try another search or filter.' : 'Approve your first device to get started.', AuthService.can('canAddUser') ? '<button class="btn primary" data-go="add">Add Device</button>' : '')}</div>`;
   const check = d => `<input type="checkbox" class="ck" data-sel="${esc(d.id)}" ${sel.has(d.id) ? 'checked' : ''} aria-label="Select ${esc(d.id)}">`;
   const all = `<input type="checkbox" class="ck" data-selall ${rows.every(r => sel.has(r.d.id)) ? 'checked' : ''} aria-label="Select all shown">`;
-  const cards = `<label class="flex items-center gap-2 small muted mb-2">${all}Select all shown</label><div class="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">${rows.map(({d,s}) => `<article class="card" style="padding:14px"><div class="flex items-start gap-2">${check(d)}<b class="mono flex-1" style="color:var(--accent);word-break:break-all">${esc(d.id)}</b>${pill(s)}</div><div class="mt-2">${esc(d.note || 'No note')}</div><div class="muted small mono mb-3">${esc(d.expiry || 'Never expires')}</div>${rowActions(d)}</article>`).join('')}</div>`;
+  const cards = `<label class="flex items-center gap-2 small muted mb-2">${all}Select all shown</label><div class="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">${rows.map(({d,s}) => `<article class="card" style="padding:14px"><div class="flex items-start gap-2">${check(d)}<b class="mono flex-1" style="color:var(--accent);word-break:break-all">${esc(d.id)}</b>${pill(s)}</div><div class="mt-2">${esc(d.note || 'No note')}</div><div class="muted small mono mb-3">${esc(showExpiry(d) || 'Never expires')}</div>${rowActions(d)}</article>`).join('')}</div>`;
   if (S.dev.mode === 'card') return cards;
-  return `<div class="md:hidden">${cards}</div><div class="card hidden md:block" style="padding:4px 8px;overflow-x:auto"><table class="tbl"><thead><tr><th>${all}</th><th>Device ID</th><th>Note</th><th>Expiry</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.map(({d,s}) => `<tr><td>${check(d)}</td><td class="mono font-bold" style="color:var(--accent);white-space:nowrap">${esc(d.id)}</td><td style="word-break:break-word">${esc(d.note)}</td><td class="mono" style="white-space:nowrap">${esc(d.expiry || '∞')}</td><td>${pill(s)}</td><td style="min-width:250px">${rowActions(d)}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="md:hidden">${cards}</div><div class="card hidden md:block" style="padding:4px 8px;overflow-x:auto"><table class="tbl"><thead><tr><th>${all}</th><th>Device ID</th><th>Note</th><th>Expiry</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.map(({d,s}) => `<tr><td>${check(d)}</td><td class="mono font-bold" style="color:var(--accent);white-space:nowrap">${esc(d.id)}</td><td style="word-break:break-word">${esc(d.note)}</td><td class="mono" style="white-space:nowrap">${esc(showExpiry(d) || '∞')}</td><td>${pill(s)}</td><td style="min-width:250px">${rowActions(d)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function bulkBar() {
   const n = S.dev.sel.size; if (!n) return '';
   const b = (a, l, ok) => `<button class="btn sm" data-bulk="${a}" ${ok ? '' : 'disabled'}>${l}</button>`;
-  return `<div class="card flex flex-wrap items-center gap-2 mb-3" style="padding:10px 14px;border-color:var(--accent)"><b class="mr-auto">${n} selected</b>${b('7','+7D',AuthService.can('canExtendExpiry'))}${b('30','+30D',AuthService.can('canExtendExpiry'))}${b('block','Block',AuthService.can('canToggleBlock'))}${b('export','Export',AuthService.can('canExportBackup'))}${b('clear','Clear',true)}</div>`;
+  return `<div class="card flex flex-wrap items-center gap-2 mb-3" style="padding:10px 14px;border-color:var(--accent)"><b class="mr-auto">${n} selected</b>${b('7','+7D',AuthService.can('canExtendExpiry'))}${b('30','+30D',AuthService.can('canExtendExpiry'))}<button class="btn sm" data-act="custom-extend" ${AuthService.can('canExtendExpiry') ? '' : 'disabled'}>+Time</button>${b('block','Block',AuthService.can('canToggleBlock'))}${b('export','Export',AuthService.can('canExportBackup'))}${b('clear','Clear',true)}</div>`;
 }
 Views.devices = () => {
   const c = counts(DataService.devices()), ids = new Set(DataService.devices().map(d => d.id));
@@ -867,7 +1028,7 @@ Views.logs = () => {
 
 Views.backup = () => `<div class="grid lg:grid-cols-3 gap-4 items-start"><div class="card lg:col-span-2"><div class="flex flex-wrap gap-2 items-center mb-3"><h3 class="mr-auto">${icon('file-text')}users.txt</h3><button class="btn sm" data-act="copy-file">${icon('copy')}Copy</button><button class="btn sm" data-act="dl-file">${icon('download')}Download</button></div><pre class="code mono" style="max-height:420px">${esc(DataService.text() || 'Nothing synced yet.')}</pre>
     <label class="lb mt-3">Raw URL</label><div class="flex gap-2"><input class="in mono" readonly value="${esc(GitHub.rawUrl(Store.load().settings))}" aria-label="Raw URL"><button class="btn" style="min-height:44px" data-act="copy-raw">${icon('copy')}Copy</button></div></div>
-  <div class="flex flex-col gap-4 min-w-0"><div class="card"><h3 class="mb-3">${icon('download')}Exports</h3><button class="btn w-full mb-3" data-act="dl-csv">${icon('file-spreadsheet')}Device CSV</button>
+  <div class="flex flex-col gap-4 min-w-0">${AuthService.isOwner() ? `<div class="card"><h3 class="mb-2">${icon('database-backup')}GitHub auto backup</h3><p class="small muted mb-3">Encrypted with your Owner password. Last backup: <span class="mono">${esc(Store.load().backup?.at ? fmtTime(Store.load().backup.at) : 'Never')}</span></p><button class="btn w-full mb-2" data-act="backup-now">${icon('cloud-upload')}Back up now</button><button class="btn w-full" data-act="restore-github">${icon('cloud-download')}Restore from GitHub</button></div>` : ''}<div class="card"><h3 class="mb-3">${icon('download')}Exports</h3><button class="btn w-full mb-3" data-act="dl-csv">${icon('file-spreadsheet')}Device CSV</button>
     ${AuthService.isOwner() ? `<label class="flex items-center justify-between gap-3 small mb-2">Exclude GitHub token<span class="sw"><input type="checkbox" id="noToken" checked><span></span></span></label>` : ''}<button class="btn w-full" data-act="dl-json">${icon('braces')}JSON snapshot</button></div>
     ${AuthService.isOwner() ? `<div class="card"><h3 class="mb-2">${icon('upload')}Import JSON</h3><p class="small muted mb-3">You review the contents before anything is applied.</p><button class="btn w-full" data-act="import">${icon('folder-open')}Choose file</button></div>` : ''}</div></div>`;
 
@@ -973,326 +1134,4 @@ function editModal(id) {
   const d = DataService.devices().find(x => x.id === id); if (!d) return;
   const canDate = AuthService.can('canExtendExpiry'), canLife = AuthService.can('canSetLifetime');
   Modal.open({title:'Edit device', body: `<div class="mono font-bold mb-3" style="color:var(--accent)">${esc(d.id)}</div>` +
-      field('Note','note',`value="${esc(d.note)}" maxlength="120" ${AuthService.can('canEditNote') ? '' : 'disabled'}`) +
-      field('Expiry date (empty = Lifetime)','expiry',`type="date" value="${validDate(d.expiry) ? d.expiry : ''}" ${canDate ? '' : 'disabled'}`) +
-      `<button type="button" class="chip" data-life ${canDate && canLife ? '' : 'disabled'}>Set Lifetime</button>`,
-    onMount: el => $('[data-life]', el).onclick = () => { $('#f-expiry', el).value = ''; el.dataset.life = '1'; },
-    actions:[{label:'Cancel'}, {label:'Save changes', cls:'primary', submit:true, run: async el => {
-      const input = $('#f-expiry', el).value;
-      /* A disabled or untouched empty date keeps the stored value; only the Lifetime button or clearing a real date removes it. */
-      const expiry = !canDate ? d.expiry : input ? input : (el.dataset.life || validDate(d.expiry) || !d.expiry) ? '' : d.expiry;
-      await perform(() => DataService.act([id], 'edit', {note: $('#f-note', el).value, expiry}), 'Device updated.');
-    }}]});
-}
-function deviceAction(act, id, btn) {
-  if (act === 'copy') return copyText(id, btn);
-  if (act === 'edit') return editModal(id);
-  guard(async () => {
-    if (act === '7' || act === '30') return perform(() => DataService.act([id], 'extend', +act), `${id} extended by ${act} days.`);
-    if (act === 'delete' && !await Modal.confirm('Delete device?', `${id} will be removed from users.txt and lose access.`, 'Delete', true)) return;
-    await perform(() => DataService.act([id], act), `${id} ${{block:'blocked', unblock:'unblocked', delete:'deleted'}[act]}.`);
-  });
-}
-const deviceCSV = ds => csv([['Device ID','Note','Expiry','Status'], ...ds.map(d => [d.id, d.note, d.expiry || 'Lifetime', statusOf(d).key])]);
-function bulkAction(act) {
-  const ids = [...S.dev.sel];
-  if (act === 'clear') { S.dev.sel.clear(); return render(false); }
-  guard(async () => {
-    if (act === 'export') { AuthService.require('canExportBackup'); download(`blacksky-selected-${today()}.csv`, deviceCSV(DataService.devices().filter(d => S.dev.sel.has(d.id))), 'text/csv'); return LogService.add('Exported', 'Selected devices', `${ids.length} rows`); }
-    if (act === 'block' && !await Modal.confirm('Block selected?', `${ids.length} device(s) will lose access.`, 'Block', true)) return;
-    await perform(() => act === 'block' ? DataService.act(ids, 'block') : DataService.act(ids, 'extend', +act), n => `${n} device(s) updated.`);
-    S.dev.sel.clear(); refresh();
-  });
-}
-
-/* Add Device */
-async function submitAdd() {
-  const a = S.add, err = t => { const e = $('#addErr'); if (e) e.textContent = t; };
-  err('');
-  const expiry = a.lifetime ? '' : a.expiry;
-  if (!a.lifetime && !expiry) return err('Pick an expiry date or choose Lifetime.');
-  let items;
-  if (a.tab === 'single') {
-    if (!ID_RE.test(a.id)) return err('Enter a complete Device ID, for example DEV-A1B2-C3D4.');
-    items = [{id: a.id, note: a.note, expiry}];
-  } else {
-    const rows = parseBulk();
-    if (!rows.length) return err('Enter at least one Device ID.');
-    if (rows.some(r => !r.ok)) return err('Fix the invalid or repeated IDs first.');
-    items = rows.map(r => ({id: r.id, note: r.note, expiry}));
-  }
-  const btn = $('#addForm [type=submit]'); if (btn.disabled) return; btn.disabled = true;
-  try {
-    if (DataService.live()) await DataService.pull();
-    const have = DataService.devices(), dups = items.filter(i => have.some(d => d.id === i.id));
-    let update = false;
-    if (dups.length) {
-      const choice = await new Promise(resolve => {
-        let c = null;
-        const d = have.find(x => x.id === dups[0].id);
-        Modal.open({title: dups.length > 1 ? `${dups.length} devices already exist` : 'Device already exists',
-          body: `<p class="muted">${esc(dups.slice(0,5).map(x => x.id).join(', '))}${dups.length > 5 ? '…' : ''}${dups.length === 1 ? ` currently expires: <b class="mono">${esc(d.expiry || 'never')}</b>.` : ''} Update to the chosen duration, or extend from the current expiry?${d.blocked ? ' Blocked devices stay blocked.' : ''}</p>`,
-          onClose: () => resolve(c), actions: [{label:'Cancel'},
-            ...(!a.lifetime && AuthService.can('canExtendExpiry') ? [{label:'Extend from current', run: () => { c = 'extend'; }}] : []),
-            ...(AuthService.can('canExtendExpiry') || AuthService.can('canEditNote') ? [{label:'Update', cls:'primary', run: () => { c = 'update'; }}] : []),
-            ...(dups.length < items.length ? [{label:'Add new only', run: () => { c = 'skip'; }}] : [])]});
-      });
-      if (!choice) return;
-      update = choice !== 'skip';
-      if (choice === 'extend') {
-        const days = Math.max(0, diffDays(today(), expiry));
-        items.forEach(i => { const d = have.find(x => x.id === i.id); if (d) i.expiry = !d.expiry ? '' : addDays(validDate(d.expiry) && d.expiry > today() ? d.expiry : today(), days); });
-      }
-      /* A blank bulk note must not count as a change. */
-      items.forEach(i => { const d = have.find(x => x.id === i.id); if (d && !i.note.trim()) i.note = d.note; });
-    }
-    const res = await perform(() => DataService.save(items, update), r => `Saved: ${r.added.length} added, ${r.updated.length} updated${r.skipped.length ? `, ${r.skipped.length} unchanged` : ''}.`);
-    if (res) { a.id = ''; a.note = ''; a.bulk = ''; render(false); }
-  } catch (e) { err(e.message); Toast.show(e.message, 'error'); }
-  finally { btn.disabled = false; refresh(); }
-}
-
-/* Backup, import & settings */
-function snapshot(excludeToken) {
-  AuthService.require('canExportBackup');
-  const db = Store.load(), base = {app:'blacksky', version:1, exported: new Date().toISOString(), usersTxt: DataService.text()};
-  if (!AuthService.isOwner()) return {...base, logs: LogService.visible()};
-  const settings = {...db.settings}; if (excludeToken) delete settings.token;
-  return {...base, users: db.users, logs: db.logs, settings};
-}
-function validSnapshot(d) {
-  if (!d || d.app !== 'blacksky' || !Array.isArray(d.users) || !Array.isArray(d.logs) || typeof d.settings !== 'object' || typeof d.usersTxt !== 'string') return 'This is not a BLACK SKY Owner snapshot.';
-  const ok = u => u && ['id','name','email','salt','hash','role'].every(k => typeof u[k] === 'string' && u[k]) && ['owner','admin'].includes(u.role) && (u.role === 'owner' || (u.perms && typeof u.perms === 'object'));
-  if (!d.users.every(ok) || d.users.filter(u => u.role === 'owner').length !== 1) return 'The snapshot has invalid accounts.';
-  if (!d.logs.every(l => l && typeof l.action === 'string' && Number.isFinite(l.ts))) return 'The snapshot has invalid log entries.';
-  return '';
-}
-function importFlow(firstRun) {
-  const input = document.createElement('input'); input.type = 'file'; input.accept = '.json,application/json';
-  input.onchange = () => guard(async () => {
-    if (!firstRun) AuthService.requireOwner();
-    const file = input.files[0]; if (!file) return;
-    if (file.size > 5e6) throw new Error('File is too large.');
-    let d; try { d = JSON.parse(await file.text()); } catch (e) { throw new Error('That file is not valid JSON.'); }
-    const problem = validSnapshot(d); if (problem) throw new Error(problem);
-    const n = Codec.devices(Codec.parse(d.usersTxt)).length;
-    if (!await Modal.confirm('Review import', `${d.users.length} account(s), ${d.logs.length} log entries, ${n} device(s), token ${d.settings.token ? 'INCLUDED' : 'not included'}. This replaces the accounts, log, settings and Local Mode devices in this browser. Nothing is pushed to GitHub. You will sign in again.`, 'Import', true)) return;
-    Store.update(db => {
-      const s = {...db.settings};
-      Object.keys(s).forEach(k => { if (['string','number'].includes(typeof d.settings[k])) s[k] = d.settings[k]; });
-      Object.assign(db, {users: d.users, logs: d.logs, settings: s, localText: d.usersTxt, cache: null});
-    });
-    AuthService.previewId = null; AuthService.clearSession(); applyTheme(); render(true); Toast.show('Workspace imported. Sign in to continue.');
-  });
-  input.click();
-}
-const applyTheme = () => { const s = Store.load().settings; document.documentElement.dataset.theme = s.theme; document.title = `${s.title} | Device Access Control`; };
-function ghValues() {
-  const f = $('#ghForm'), s = Store.load().settings, v = k => f.elements[k].value.trim();
-  const out = {owner: v('owner'), repo: v('repo'), branch: v('branch'), path: v('path').replace(/^\/+/, ''), token: v('token') || s.token};
-  if (!out.owner || !out.repo || !out.branch || !out.path) throw new Error('Fill in owner, repository, branch and file path.');
-  return out;
-}
-
-const ACTIONS = {
-  logout: () => { AuthService.logout(); Modal.closeAll(); S.view = 'overview'; history.replaceState(null,'',location.pathname); renderAuth(); },
-  password: passwordModal,
-  collapse: () => { const m = $('#shell').classList.toggle('mini'); try { localStorage.setItem('blacksky_mini', m ? '1' : '0'); } catch (e) {} },
-  palette: () => openPalette(),
-  sync: () => syncNow(false),
-  'exit-preview': () => { AuthService.previewId = null; go('team'); },
-  'my-perms': () => Modal.open({title:'Your Permissions', body: Object.entries(PERMS).map(([k,[l,d]]) => `<div class="flex justify-between gap-3 py-2" style="border-bottom:1px solid var(--line)"><span><b class="small block">${l}</b><span class="muted small">${d}</span></span><span class="pill ${AuthService.can(k) ? 'p-active' : 'p-mute'}">${AuthService.can(k) ? 'Allowed' : 'Off'}</span></div>`).join(''), actions:[{label:'Close'}]}),
-  more: () => Modal.open({title:'More', drawer:true, body: `${['team','backup','settings'].map(navBtn).join('')}<div class="mt-4">${profileCard()}</div>`}),
-  dedupe: () => perform(() => DataService.act(DataService.devices().filter(d => d.copies > 1).map(d => d.id), 'dedupe'), 'Duplicate lines removed.'),
-  paste: async () => {
-    try { S.add.id = (await navigator.clipboard.readText()).toUpperCase().replace(/\s+/g,'').slice(0,40); $('#addId').value = S.add.id; updateAddPreview(); }
-    catch (e) { Toast.show('Clipboard access is blocked. Paste into the field instead.', 'info'); $('#addId').focus(); }
-  },
-  'new-admin': newAdminModal,
-  'log-csv': () => download(`blacksky-log-${today()}.csv`, csv([['Time (Dhaka)','Actor','Role','Action','Target','Detail'], ...logRows().map(l => [fmtTime(l.ts), l.actor, l.role, l.action, l.target, l.detail])]), 'text/csv'),
-  'log-json': () => download(`blacksky-log-${today()}.json`, JSON.stringify(logRows(), null, 2), 'application/json'),
-  'log-clear': async () => { if (await Modal.confirm('Clear activity log?', 'All entries are permanently removed for everyone.', 'Clear log', true)) { LogService.clear(); render(false); Toast.show('Log cleared.'); } },
-  'copy-file': b => { AuthService.require('canExportBackup'); copyText(DataService.text(), b); },
-  'copy-raw': b => copyText(GitHub.rawUrl(Store.load().settings), b),
-  'dl-file': () => { AuthService.require('canExportBackup'); download('users.txt', DataService.text()); LogService.add('Exported','users.txt',''); },
-  'dl-csv': () => { AuthService.require('canExportBackup'); download(`blacksky-devices-${today()}.csv`, deviceCSV(DataService.devices()), 'text/csv'); LogService.add('Exported','Device CSV',''); },
-  'dl-json': async () => {
-    const exclude = $('#noToken') ? $('#noToken').checked : true;
-    if (!exclude && !await Modal.confirm('Include the token?', 'Anyone with this file can write to your repository.', 'Include token', true)) return;
-    download(`blacksky-snapshot-${today()}.json`, JSON.stringify(snapshot(exclude), null, 2), 'application/json'); LogService.add('Exported','JSON snapshot', exclude ? 'Token excluded' : 'Token included');
-  },
-  import: () => importFlow(false),
-  'import-workspace': () => importFlow(true),
-  'gh-test': async b => {
-    AuthService.require('canManageSettings');
-    const cfg = ghValues(); if (!cfg.token) throw new Error('Enter a token to test.');
-    b.disabled = true;
-    try { const r = await GitHub.read(cfg); Toast.show(`Read OK: ${Codec.devices(Codec.parse(r.text)).length} devices. Write access is confirmed on your first save.`); }
-    finally { b.disabled = false; }
-  },
-  'gh-remove': async () => {
-    AuthService.require('canManageSettings');
-    if (!await Modal.confirm('Remove token?', 'This browser switches to Local Mode. GitHub is not changed.', 'Remove', true)) return;
-    Store.update(db => { db.settings.token = ''; db.cache = null; }); DataService.sync = {state:'idle', error:'', busy:false};
-    LogService.add('Settings changed', 'GitHub', 'Token removed'); render(false); Toast.show('Token removed.');
-  },
-  'reset-demo': async () => {
-    AuthService.requireOwner();
-    if (!await Modal.confirm('Reset demo data?', 'Restores the Local Mode sample devices and clears the activity log. Accounts, settings and your GitHub file stay as they are.', 'Reset', true)) return;
-    Store.update(db => { db.localText = sampleText(); db.logs = []; }); LogService.add('Demo data reset', 'Local Mode', ''); render(false); Toast.show('Demo data restored.');
-  }
-};
-
-/* ---------- Command palette ---------- */
-function openPalette() {
-  if (!AuthService.current() || Modal.stack.length) return;
-  const cmds = [
-    ...Object.keys(VIEWS).filter(allowed).map(v => ['Go to ' + VIEWS[v][0], VIEWS[v][2], () => go(v)]),
-    ...(DataService.live() ? [['Sync with GitHub','refresh-cw', () => syncNow(false)]] : []),
-    ...(AuthService.isOwner() ? [['Create Admin','user-plus', () => { go('team'); newAdminModal(); }]] : []),
-    ['Change Password','lock-keyhole', passwordModal], ['Sign Out','log-out', ACTIONS.logout]];
-  let list = [], sel = 0;
-  const m = Modal.open({title:'Command Palette', body:`<input class="in mb-2" id="palQ" placeholder="Type a command or a Device ID" autocomplete="off" aria-label="Command"><div id="palList" style="max-height:320px;overflow:auto"></div>`});
-  const run = i => { const c = list[i]; if (c) { m.close(); c[2](); } };
-  const draw = () => {
-    const q = $('#palQ', m.el).value.trim().toLowerCase();
-    list = cmds.filter(c => c[0].toLowerCase().includes(q));
-    if (q) list.push(...DataService.devices().filter(d => `${d.id} ${d.note}`.toLowerCase().includes(q)).slice(0,6).map(d => [`${d.id}  ${d.note}`, 'smartphone', () => { S.dev.q = d.id; S.dev.filter = 'all'; go('devices'); }]));
-    sel = Math.max(0, Math.min(sel, list.length-1));
-    $('#palList', m.el).innerHTML = list.map((c,i) => `<button type="button" class="nav ${i === sel ? 'on' : ''}" data-cmd="${i}">${icon(c[1])}${esc(c[0])}</button>`).join('') || '<div class="muted small p-3">No matches.</div>';
-    icons(); $('.nav.on', m.el)?.scrollIntoView({block:'nearest'});
-  };
-  m.el.addEventListener('input', () => { sel = 0; draw(); });
-  m.el.addEventListener('click', e => { const b = e.target.closest('[data-cmd]'); if (b) run(+b.dataset.cmd); });
-  m.el.addEventListener('keydown', e => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % (list.length || 1); draw(); }
-    if (e.key === 'Enter') { e.preventDefault(); run(sel); }
-  });
-  draw();
-}
-
-/* ---------- Global events ---------- */
-function updateAddPreview() {
-  if ($('#preview')) $('#preview').innerHTML = previewHTML();
-  if ($('#idCheck')) $('#idCheck').innerHTML = idCheck();
-  if ($('#bulkSum')) $('#bulkSum').innerHTML = bulkSummary();
-  if ($('#pills')) $('#pills').innerHTML = expiryPills();
-  icons();
-}
-const updateDevices = () => { $('#devList').innerHTML = deviceList(); $('#bulkBar').innerHTML = bulkBar(); icons(); };
-
-document.addEventListener('click', e => {
-  const t = e.target.closest('button'); if (!t || t.disabled) return;
-  if (t.dataset.eye) { const i = document.getElementById(t.dataset.eye), show = i.type === 'password'; i.type = show ? 'text' : 'password'; t.setAttribute('aria-label', show ? 'Hide password' : 'Show password'); t.innerHTML = icon(show ? 'eye-off' : 'eye'); return icons(); }
-  if (t.dataset.act === 'import-workspace') return importFlow(true);
-  if (!t.closest('#app, #modals')) return;
-  if (!AuthService.current()) { if ($('#shell')) { Modal.closeAll(); renderAuth(); } return; }
-  const d = t.dataset;
-  if (d.go) return go(d.go);
-  if (d.act) { if (t.closest('.drawer')) Modal.closeAll(); return guard(async () => ACTIONS[d.act](t)); }
-  if (d.kpi) { if (d.kpi === 'team') return go('team'); S.dev.filter = d.kpi; S.dev.q = ''; return go('devices'); }
-  if (d.dev) return deviceAction(d.dev, d.id, t);
-  if (d.bulk) return bulkAction(d.bulk);
-  if (d.admin) return adminAction(d.admin, d.id, t);
-  if (d.tab) { S.add.tab = d.tab; return render(false); }
-  if (d.preset) {
-    S.add.lifetime = d.preset === 'life' && AuthService.can('canSetLifetime');
-    if (d.preset !== 'life') S.add.expiry = addDays(today(), +d.preset);
-    $('#addForm input[type=date]').value = S.add.lifetime ? '' : S.add.expiry; return updateAddPreview();
-  }
-  if (d.filter) { S.dev.filter = d.filter; S.dev.sel.clear(); return render(false); }
-  if (d.mode) { S.dev.mode = d.mode; return render(false); }
-  if (d.themeSet) return guard(async () => { AuthService.require('canManageSettings'); Store.update(db => { db.settings.theme = d.themeSet; }); applyTheme(); LogService.add('Settings changed','Theme', d.themeSet); $$('[data-theme-set]').forEach(b => b.classList.toggle('on', b === t)); });
-});
-document.addEventListener('input', e => {
-  const t = e.target;
-  if (t.dataset.bind) {
-    const k = t.dataset.bind;
-    if (k === 'id') { t.value = t.value.toUpperCase().replace(/\s+/g,''); }
-    S.add[k] = t.value; if (k === 'expiry') S.add.lifetime = false;
-    return updateAddPreview();
-  }
-  if (t.id === 'devSearch') { S.dev.q = t.value; S.dev.sel.clear(); return updateDevices(); }
-  if (t.id === 'logSearch') { S.log.q = t.value; $('#logList').innerHTML = logList(); }
-});
-document.addEventListener('change', e => {
-  const t = e.target;
-  if (t.dataset.sel !== undefined || t.dataset.selall !== undefined) {
-    const ids = t.dataset.sel !== undefined ? [t.dataset.sel] : filtered().map(r => r.d.id);
-    ids.forEach(i => t.checked ? S.dev.sel.add(i) : S.dev.sel.delete(i)); return updateDevices();
-  }
-  if (t.id === 'devSort') { S.dev.sort = t.value; return updateDevices(); }
-  if (t.id === 'logActor' || t.id === 'logAction') { S.log[t.id === 'logActor' ? 'actor' : 'action'] = t.value; $('#logList').innerHTML = logList(); icons(); }
-  if (t.id === 'autoLock') guard(async () => { AuthService.requireOwner(); Store.update(db => { db.settings.autoLock = +t.value; }); LogService.add('Settings changed','Auto-lock', t.value + ' min'); Toast.show('Auto-lock updated.'); });
-});
-document.addEventListener('submit', e => {
-  const id = e.target.id;
-  if (id === 'addForm') { e.preventDefault(); return guard(submitAdd); }
-  if (id === 'ghForm') { e.preventDefault(); return guard(async () => {
-    AuthService.require('canManageSettings');
-    const cfg = ghValues();
-    Store.update(db => { Object.assign(db.settings, cfg); });
-    DataService.sync = {state:'idle', error:'', busy:false};
-    LogService.add('Settings changed', 'GitHub', `${cfg.owner}/${cfg.repo}:${cfg.path}`);
-    e.target.elements.token.value = ''; document.activeElement.blur();
-    Toast.show('GitHub settings saved.'); render(false); await syncNow(false);
-  }); }
-  if (id === 'brandForm') { e.preventDefault(); guard(async () => {
-    AuthService.require('canManageSettings');
-    const title = e.target.elements.title.value.trim() || 'BLACK SKY', subtitle = e.target.elements.subtitle.value.trim();
-    Store.update(db => { Object.assign(db.settings, {title, subtitle}); }); applyTheme(); LogService.add('Settings changed','Branding', title); document.activeElement.blur(); render(true); Toast.show('Branding saved.');
-  }); }
-});
-document.addEventListener('keydown', e => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return openPalette(); }
-  const top = Modal.stack[Modal.stack.length-1];
-  if (!top) return;
-  if (e.key === 'Escape' && !top.locked) return top.close();
-  if (e.key === 'Tab') {
-    const f = $$('button,input,select,textarea', top.el).filter(x => !x.disabled && x.offsetParent);
-    const first = f[0], last = f[f.length-1];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && (document.activeElement === last || !top.el.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
-  }
-});
-
-/* ---------- Clock, auto-lock, cross-tab ---------- */
-function tick() {
-  const c = $('#clock');
-  if (c) c.textContent = new Intl.DateTimeFormat('en-GB', {timeZone: APP_CONFIG.TIMEZONE, hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false}).format(new Date()) + ' Dhaka';
-}
-let lastActive = Date.now(), lockModal = null;
-function lockScreen() {
-  if (lockModal) return;
-  Modal.closeAll(); AuthService.setLocked(true); $('#app').style.filter = 'blur(14px)'; $('#app').inert = true;
-  const unlock = () => { lockModal = null; $('#app').style.filter = ''; $('#app').inert = false; };
-  lockModal = Modal.open({title:'Session locked', locked:true, body: `<p class="muted mb-3">Enter your password to continue as ${esc(AuthService.real().email)}.</p>` + pwField('Password','unlock','current-password'),
-    actions:[{label:'Sign Out', run: () => { unlock(); ACTIONS.logout(); return false; }}, {label:'Unlock', cls:'primary', submit:true, run: async el => {
-      if (!await AuthService.verify(AuthService.real(), $('#f-unlock', el).value)) throw new Error('Incorrect password.');
-      AuthService.setLocked(false); lastActive = Date.now(); unlock();
-    }}]});
-}
-['pointerdown','keydown','scroll','touchstart'].forEach(ev => addEventListener(ev, () => { lastActive = Date.now(); }, {passive:true}));
-setInterval(() => {
-  tick();
-  if (!$('#shell')) return;
-  if (!AuthService.real()) { lockModal = null; $('#app').style.filter = ''; $('#app').inert = false; Modal.closeAll(); renderAuth(); return Toast.show('Your session ended. Please sign in again.', 'info'); }
-  const mins = +Store.load().settings.autoLock;
-  if (mins && Date.now() - lastActive > mins * 6e4) lockScreen();
-}, 1000);
-addEventListener('storage', e => { if (e.key === DB_KEY && $('#shell') && AuthService.current() && !Modal.stack.length) { applyTheme(); refresh(); } });
-addEventListener('online', () => syncNow(true));
-addEventListener('hashchange', () => { const v = location.hash.slice(1); if ($('#shell') && VIEWS[v] && v !== S.view) go(v); });
-
-function enterApp() {
-  const v = location.hash.slice(1);
-  S.view = VIEWS[v] && allowed(v) ? v : 'overview';
-  lastActive = Date.now(); render(true);
-  if (AuthService.session()?.locked) lockScreen(); else syncNow(true);
-}
-applyTheme();
-if (AuthService.real()) enterApp(); else renderAuth();
-icons();
-</script>
-</body>
-</html>
+      field('Note','note',`value="${esc
